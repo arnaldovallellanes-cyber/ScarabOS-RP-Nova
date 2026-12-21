@@ -3,7 +3,7 @@
 
 PKG_NAME="gopher64-sa"
 PKG_LICENSE="GPL-3.0-or-later"
-PKG_VERSION="ca4a20f52403bb14f819db53f1cb161d41894666"
+PKG_VERSION="de483db784f16e143863b536916545401de162f3" # v1.2.6+ (2026-12-21)
 PKG_SITE="https://github.com/gopher64/gopher64"
 PKG_URL="${PKG_SITE}.git"
 PKG_DEPENDS_TARGET="toolchain SDL3 SDL3_ttf cargo:host cargo rust mesa libxss ${VULKAN}"

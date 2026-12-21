@@ -2,7 +2,7 @@
 # Copyright (C) 2024-present ROCKNIX (https://github.com/ROCKNIX)
 
 PKG_NAME="rpcs3-sa"
-PKG_VERSION="2f4034590f261cc2aafbc10139744c68a146b5a4"
+PKG_VERSION="717274790b958e4383e6311b86243d21d65ba390" # v0.0.44+ (2026-12-21)
 PKG_LICENSE="GPL-2.0-or-later.txt"
 PKG_SITE="https://github.com/RPCS3/rpcs3"
 PKG_URL="${PKG_SITE}.git"

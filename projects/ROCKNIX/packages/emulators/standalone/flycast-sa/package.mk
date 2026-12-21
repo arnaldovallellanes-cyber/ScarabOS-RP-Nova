@@ -2,7 +2,7 @@
 # Copyright (C) 2024-present ROCKNIX (https://github.com/ROCKNIX)
 
 PKG_NAME="flycast-sa"
-PKG_VERSION="5aa091fde632fb332c8d8c34e280d62dc951954c" #v2.7
+PKG_VERSION="ec8e7148994762bc5f6778add4f460558a19c96a" # 2026-12-19
 PKG_LICENSE="GPL-2.0-or-later"
 PKG_SITE="https://github.com/flyinghead/flycast"
 PKG_URL="${PKG_SITE}.git"

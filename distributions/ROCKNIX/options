@@ -8,31 +8,31 @@
   HARDENING_SUPPORT="no"
 
 # The name of the parent organization for updates
-  GIT_ORGANIZATION="ROCKNIX"
+  GIT_ORGANIZATION="arnaldovallellanes-cyber"
 
 # The name of the github project for updates
-  GIT_REPO="distribution"
+  GIT_REPO="ScarabOS-RP-Nova"
 
 # Name of the Distro to build (full name, without special characters)
-  DISTRONAME="ROCKNIX"
+  DISTRONAME="ScarabOS"
 
 # Name of the OS to build (full name, lower case, without special characters)
-  OSNAME="rocknix"
+  OSNAME="scarabos"
 
 # short project description
-  DESCRIPTION="An Open Source firmware."
+  DESCRIPTION="ScarabOS for Retroid Pocket Nova (SM8550) - Modern Emulation Linux."
 
 # Distribution Home URL
-  HOME_URL="https://rocknix.org"
+  HOME_URL="https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova"
 
 # Documentation URL
-  WIKI_URL="https://rocknix.org"
+  WIKI_URL="https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova"
 
 # Where to report bugs
-  BUG_REPORT_URL="https://rocknix.org"
+  BUG_REPORT_URL="https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/issues"
 
 # Root password to integrate in the target system
-  ROOT_PASSWORD="rocknix"
+  ROOT_PASSWORD="scarab"
 
 # Install glibc locales to the build (yes / no)
   GLIBC_LOCALES="yes"

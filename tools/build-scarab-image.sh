@@ -1,0 +1,154 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# ScarabOS Retroid Pocket Nova (SM8550) Reproducible Image Builder
+# Builds a bootable GPT .img.gz combining ROCKNIX SM8550 Linux 7.x kernel + OpenABL + rpnova DTB
+# with Scarab Native Amolith AMOLED 120Hz Frontend, scarab-hwctl, Eden Switch launcher,
+# and latest Dec 2026 ARM64 emulators (ARMSX2 v3.0.4+, DuckStation preview, Gopher64 v1.2.6).
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK_DIR="${WORK_DIR:-/home/antigravity/build-work}"
+OUT_DIR="${OUT_DIR:-${REPO_ROOT}/dist}"
+DATE_TAG="$(date +%Y%m%d)"
+OUT_IMG_NAME="ScarabOS-SM8550-RPNova.aarch64-${DATE_TAG}.img"
+
+BASE_IMG_GZ="${WORK_DIR}/base/ROCKNIX-SM8550.aarch64-20261202.img.gz"
+RAW_IMG="${WORK_DIR}/extract/rocknix-base.img"
+SQFS_ROOT="${WORK_DIR}/squashfs-root"
+EMUS_DIR="${WORK_DIR}/emus"
+
+mkdir -p "${WORK_DIR}/base" "${WORK_DIR}/extract" "${EMUS_DIR}" "${OUT_DIR}"
+
+echo "=== [1/6] Checking base ROCKNIX SM8550 image ==="
+if [ ! -f "${BASE_IMG_GZ}" ]; then
+  curl -fL "https://github.com/ROCKNIX/distribution/releases/download/20261202/ROCKNIX-SM8550.aarch64-20261202.img.gz" \
+    -o "${BASE_IMG_GZ}"
+fi
+if [ ! -f "${RAW_IMG}" ]; then
+  gzip -dc "${BASE_IMG_GZ}" > "${RAW_IMG}"
+fi
+
+PART1_OFFSET=16777216
+if [ ! -d "${SQFS_ROOT}/usr" ]; then
+  echo "=== [2/6] Extracting SYSTEM SquashFS ==="
+  mcopy -o -i "${RAW_IMG}@@${PART1_OFFSET}" ::SYSTEM "${WORK_DIR}/extract/SYSTEM"
+  rm -rf "${SQFS_ROOT}"
+  unsquashfs -d "${SQFS_ROOT}" "${WORK_DIR}/extract/SYSTEM"
+fi
+
+echo "=== [3/6] Cross-compiling Scarab Native Linux Frontend (aarch64) ==="
+SDL2_INC="${WORK_DIR}/sdl2-inc"
+mkdir -p "${SDL2_INC}/SDL2"
+cp -a /usr/include/SDL2/* "${SDL2_INC}/SDL2/"
+if [ -f /usr/include/x86_64-linux-gnu/SDL2/_real_SDL_config.h ]; then
+  cp -a /usr/include/x86_64-linux-gnu/SDL2/_real_SDL_config.h "${SDL2_INC}/SDL2/"
+  sed -i -E 's/^#define HAVE_(IMM|EMM|XMM|MM|PMM|TMM|SMM|NMM)INTRIN_H 1/\/\* #undef HAVE_\1INTRIN_H \*\//' \
+    "${SDL2_INC}/SDL2/_real_SDL_config.h"
+fi
+
+SCARAB_SRC="${REPO_ROOT}/projects/ROCKNIX/packages/ui/scarab-ui/src"
+mkdir -p "${WORK_DIR}/build-aarch64"
+aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter \
+  -I"${SCARAB_SRC}/src" -I"${SCARAB_SRC}/third_party" \
+  -I"${SDL2_INC}/SDL2" -I"${SDL2_INC}" \
+  "${SCARAB_SRC}"/src/*.cpp \
+  "${SQFS_ROOT}/usr/lib/libSDL2-2.0.so.0" \
+  -Wl,-rpath,/usr/lib -Wl,--allow-shlib-undefined \
+  -static-libstdc++ -static-libgcc -lm -lpthread -ldl \
+  -o "${WORK_DIR}/build-aarch64/scarab-ui"
+aarch64-linux-gnu-strip "${WORK_DIR}/build-aarch64/scarab-ui"
+
+echo "=== [4/6] Injecting ScarabOS Frontend, RP Nova Tuning & Latest ARM64 Emulators ==="
+# 1. Scarab UI + Hardware Control + Default Wayland Launcher
+install -m 0755 "${WORK_DIR}/build-aarch64/scarab-ui" "${SQFS_ROOT}/usr/bin/scarab-ui"
+install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/ui/scarab-ui/sources/scarab-hwctl" "${SQFS_ROOT}/usr/bin/scarab-hwctl"
+install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/ui/scarab-ui/sources/start_scarab.sh" "${SQFS_ROOT}/usr/bin/start_scarab.sh"
+install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/ui/emulationstation/sources/start_es.sh" "${SQFS_ROOT}/usr/bin/start_es.sh"
+mkdir -p "${SQFS_ROOT}/usr/config/modules"
+install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/ui/scarab-ui/sources/Switch to Scarab UI.sh" \
+  "${SQFS_ROOT}/usr/config/modules/Switch to Scarab UI.sh"
+
+# 2. RP Nova Defaults & Eden Switch Launcher
+mkdir -p "${SQFS_ROOT}/usr/share/scarab"
+install -m 0644 "${REPO_ROOT}/projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab/rpnova-defaults.conf" \
+  "${SQFS_ROOT}/usr/share/scarab/rpnova-defaults.conf"
+install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/emulators/standalone/eden-sa/sources/start_eden.sh" \
+  "${SQFS_ROOT}/usr/bin/start_eden.sh"
+
+# 3. Upgraded Dec 2026 ARM64 Emulators (verified 0 missing shared libs)
+if [ -f "${EMUS_DIR}/DuckStation-arm64.AppImage" ]; then
+  echo "  -> Upgrading DuckStation to Dec 2026 preview ARM64"
+  install -m 0755 "${EMUS_DIR}/DuckStation-arm64.AppImage" "${SQFS_ROOT}/usr/bin/duckstation-sa"
+fi
+if [ -f "${EMUS_DIR}/gopher64" ]; then
+  echo "  -> Upgrading Gopher64 to v1.2.6 ARM64"
+  install -m 0755 "${EMUS_DIR}/gopher64" "${SQFS_ROOT}/usr/bin/gopher64"
+fi
+ARMSX2_SDL_BIN=$(find "${EMUS_DIR}/armsx2-unpacked" -maxdepth 2 -name armsx2-sdl 2>/dev/null | head -n1 || true)
+if [ -n "${ARMSX2_SDL_BIN}" ] && [ -f "${ARMSX2_SDL_BIN}" ]; then
+  echo "  -> Installing ARMSX2 v3.0.4+ SDL-Handheld ARM64 alongside armsx2-qt"
+  install -m 0755 "${ARMSX2_SDL_BIN}" "${SQFS_ROOT}/usr/share/armsx2-sa/armsx2-sdl"
+  ARMSX2_RES="$(dirname "${ARMSX2_SDL_BIN}")/resources"
+  if [ -d "${ARMSX2_RES}" ]; then
+    cp -a "${ARMSX2_RES}/." "${SQFS_ROOT}/usr/share/armsx2-sa/resources/"
+  fi
+fi
+
+# 4. ScarabOS /etc/os-release branding (preserves all ROCKNIX runtime keys)
+cat > "${SQFS_ROOT}/etc/os-release" <<EOF
+NAME="ScarabOS"
+VERSION="${DATE_TAG}"
+ID="scarabos"
+ID_LIKE="rocknix"
+VERSION_ID="${DATE_TAG}"
+PRETTY_NAME="ScarabOS ${DATE_TAG} (Retroid Pocket Nova SM8550)"
+OS_NAME="ScarabOS"
+OS_VERSION="${DATE_TAG}"
+OS_BUILD="scarab"
+GIT_ORGANIZATION="arnaldovallellanes-cyber"
+GIT_REPO="ScarabOS-RP-Nova"
+HOME_URL="https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova"
+BUG_REPORT_URL="https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/issues"
+BUILD_ID="scarabos-rpnova-${DATE_TAG}"
+BUILD_BRANCH="next"
+BUILD_DATE="$(date -u)"
+HW_DEVICE="SM8550"
+HW_ARCH="aarch64"
+HW_CPU="Snapdragon 8 Gen 2"
+DISTRO_DEVICE="SM8550"
+EOF
+
+# Preserve /usr/cache/shadow (mode 0000 in upstream SquashFS) so root login works cleanly
+if [ -e "${SQFS_ROOT}/usr/cache/shadow" ]; then
+  chmod 0600 "${SQFS_ROOT}/usr/cache/shadow"
+  unsquashfs -cat "${WORK_DIR}/extract/SYSTEM" usr/cache/shadow > "${SQFS_ROOT}/usr/cache/shadow"
+fi
+
+echo "=== [5/6] Repacking SYSTEM SquashFS (zstd level 15, root:root ownership) ==="
+NEW_SQFS="${WORK_DIR}/extract/SYSTEM.scarab"
+rm -f "${NEW_SQFS}"
+mksquashfs "${SQFS_ROOT}" "${NEW_SQFS}" -all-root -comp zstd -Xcompression-level 15 -b 131072 -noappend -processors "$(nproc)"
+ls -lh "${NEW_SQFS}"
+
+echo "=== [6/6] Updating GPT image FAT32 system partition and compressing .img.gz ==="
+OUT_RAW="${WORK_DIR}/extract/${OUT_IMG_NAME}"
+cp -f "${RAW_IMG}" "${OUT_RAW}"
+
+# Replace SYSTEM and update SYSTEM.md5 inside FAT32 partition 1
+md5sum "${NEW_SQFS}" | awk '{print $1 "  target/SYSTEM"}' > "${WORK_DIR}/extract/SYSTEM.md5"
+mdel -i "${OUT_RAW}@@${PART1_OFFSET}" ::SYSTEM 2>/dev/null || true
+mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${NEW_SQFS}" ::SYSTEM
+if mdir -i "${OUT_RAW}@@${PART1_OFFSET}" ::SYSTEM.md5 >/dev/null 2>&1; then
+  mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${WORK_DIR}/extract/SYSTEM.md5" ::SYSTEM.md5
+fi
+
+echo "=== Verifying final FAT32 boot partition ==="
+mdir -i "${OUT_RAW}@@${PART1_OFFSET}"
+
+echo "=== Compressing final flashable image ==="
+gzip -c -6 "${OUT_RAW}" > "${OUT_DIR}/${OUT_IMG_NAME}.gz"
+(cd "${OUT_DIR}" && sha256sum "${OUT_IMG_NAME}.gz" > "${OUT_IMG_NAME}.gz.sha256")
+ls -lh "${OUT_DIR}/${OUT_IMG_NAME}.gz" "${OUT_DIR}/${OUT_IMG_NAME}.gz.sha256"
+cat "${OUT_DIR}/${OUT_IMG_NAME}.gz.sha256"
+echo "=== DONE! Flash ${OUT_DIR}/${OUT_IMG_NAME}.gz to microSD with balenaEtcher / Raspberry Pi Imager ==="

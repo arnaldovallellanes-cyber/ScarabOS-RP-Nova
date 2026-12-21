@@ -2,7 +2,7 @@
 # Copyright (C) 2024-present ROCKNIX (https://github.com/ROCKNIX)
 
 PKG_NAME="retroarch"
-PKG_VERSION="f726f0955afe9a7dd56977fd43a67c05c09e7512" # 2026.11.06
+PKG_VERSION="fe31ab68c497ab61e15680869281a6927d207272" # 2026-12-21
 #PKG_SHA256="ba14ddf6fd6712185334cce15d1fa7d36f3419195a34ae6fd6f1ade42095e94f"
 PKG_SITE="https://github.com/libretro/RetroArch"
 PKG_URL="${PKG_SITE}/archive/${PKG_VERSION}.tar.gz"

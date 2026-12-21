@@ -1,0 +1,49 @@
+#pragma once
+
+#include "models.hpp"
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace scarab {
+
+struct PersistedState {
+    std::set<std::string> favorites;
+    std::map<std::string, int> playCounts;
+    std::map<std::string, std::string> systemEmulatorOverride;
+    std::map<std::string, std::string> gameEmulatorOverride;
+};
+
+class RomScanner {
+public:
+    explicit RomScanner(std::string romsRoot, std::string stateFilePath);
+
+    void loadState();
+    void saveState() const;
+
+    // Scans romsRoot/<system.romFolder> + parses gamelist.xml for each system.
+    // Returns total physical ROMs discovered.
+    int scanAll(std::vector<GameSystem>& systems,
+                std::map<std::string, std::vector<RomEntry>>& outBySystem,
+                bool includeDemoWhenEmpty = true);
+
+    void toggleFavorite(const std::string& romId);
+    void incrementPlayCount(const std::string& romId);
+    void setSystemEmulatorOverride(const std::string& systemTag, const std::string& emuId);
+    void setGameEmulatorOverride(const std::string& romId, const std::string& emuId);
+
+    const PersistedState& state() const { return state_; }
+    const std::string& romsRoot() const { return romsRoot_; }
+
+private:
+    std::string romsRoot_;
+    std::string stateFilePath_;
+    PersistedState state_;
+
+    void parseGamelistXml(const std::string& systemDir,
+                          const std::string& systemTag,
+                          std::map<std::string, RomEntry>& metadataByRelPath) const;
+};
+
+} // namespace scarab

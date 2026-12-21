@@ -1,0 +1,341 @@
+#include "scanner.hpp"
+#include "systems_catalog.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <sstream>
+
+namespace fs = std::filesystem;
+
+namespace scarab {
+
+namespace {
+
+std::string toLower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+std::string trim(const std::string& s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) start++;
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) end--;
+    return s.substr(start, end - start);
+}
+
+std::string xmlUnescape(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '&') {
+            if (in.compare(i, 5, "&amp;") == 0) { out += '&'; i += 4; continue; }
+            if (in.compare(i, 4, "&lt;") == 0) { out += '<'; i += 3; continue; }
+            if (in.compare(i, 4, "&gt;") == 0) { out += '>'; i += 3; continue; }
+            if (in.compare(i, 6, "&quot;") == 0) { out += '"'; i += 5; continue; }
+            if (in.compare(i, 6, "&apos;") == 0) { out += '\''; i += 5; continue; }
+        }
+        out += in[i];
+    }
+    return out;
+}
+
+std::string extractXmlTag(const std::string& block, const std::string& tag) {
+    const std::string open = "<" + tag + ">";
+    const std::string close = "</" + tag + ">";
+    auto p1 = block.find(open);
+    if (p1 == std::string::npos) return "";
+    p1 += open.size();
+    auto p2 = block.find(close, p1);
+    if (p2 == std::string::npos) return "";
+    return xmlUnescape(trim(block.substr(p1, p2 - p1)));
+}
+
+std::string cleanRomTitle(const std::string& filename) {
+    std::string stem = fs::path(filename).stem().string();
+    // Strip trailing region/revision tags like (USA), [!]
+    std::string out;
+    int parenDepth = 0;
+    int bracketDepth = 0;
+    for (char c : stem) {
+        if (c == '(') { parenDepth++; continue; }
+        if (c == ')' && parenDepth > 0) { parenDepth--; continue; }
+        if (c == '[') { bracketDepth++; continue; }
+        if (c == ']' && bracketDepth > 0) { bracketDepth--; continue; }
+        if (parenDepth == 0 && bracketDepth == 0) {
+            out += (c == '_') ? ' ' : c;
+        }
+    }
+    out = trim(out);
+    return out.empty() ? stem : out;
+}
+
+std::string makeRomId(const std::string& systemTag, const std::string& absPath) {
+    std::hash<std::string> hasher;
+    return systemTag + "_" + std::to_string(hasher(absPath));
+}
+
+} // namespace
+
+RomScanner::RomScanner(std::string romsRoot, std::string stateFilePath)
+    : romsRoot_(std::move(romsRoot)), stateFilePath_(std::move(stateFilePath)) {}
+
+void RomScanner::loadState() {
+    state_ = PersistedState{};
+    std::ifstream in(stateFilePath_);
+    if (!in.is_open()) return;
+
+    std::string line;
+    while (std::getline(in, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        std::string val = line.substr(eq + 1);
+
+        if (key.rfind("fav:", 0) == 0 && val == "1") {
+            state_.favorites.insert(key.substr(4));
+        } else if (key.rfind("plays:", 0) == 0) {
+            try { state_.playCounts[key.substr(6)] = std::stoi(val); } catch (...) {}
+        } else if (key.rfind("sysemu:", 0) == 0) {
+            state_.systemEmulatorOverride[key.substr(7)] = val;
+        } else if (key.rfind("gameemu:", 0) == 0) {
+            state_.gameEmulatorOverride[key.substr(8)] = val;
+        }
+    }
+}
+
+void RomScanner::saveState() const {
+    try {
+        fs::path p(stateFilePath_);
+        if (p.has_parent_path()) {
+            fs::create_directories(p.parent_path());
+        }
+        std::ofstream out(stateFilePath_, std::ios::trunc);
+        if (!out.is_open()) return;
+        out << "# ScarabOS Persistent Library State\n";
+        for (const auto& id : state_.favorites) {
+            out << "fav:" << id << "=1\n";
+        }
+        for (const auto& [id, count] : state_.playCounts) {
+            out << "plays:" << id << "=" << count << "\n";
+        }
+        for (const auto& [sys, emu] : state_.systemEmulatorOverride) {
+            out << "sysemu:" << sys << "=" << emu << "\n";
+        }
+        for (const auto& [id, emu] : state_.gameEmulatorOverride) {
+            out << "gameemu:" << id << "=" << emu << "\n";
+        }
+    } catch (...) {
+    }
+}
+
+void RomScanner::parseGamelistXml(const std::string& systemDir,
+                                  const std::string& systemTag,
+                                  std::map<std::string, RomEntry>& metadataByRelPath) const {
+    fs::path xmlPath = fs::path(systemDir) / "gamelist.xml";
+    if (!fs::exists(xmlPath)) return;
+
+    std::ifstream in(xmlPath);
+    if (!in.is_open()) return;
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string content = ss.str();
+
+    size_t pos = 0;
+    while (true) {
+        auto gStart = content.find("<game>", pos);
+        if (gStart == std::string::npos) break;
+        auto gEnd = content.find("</game>", gStart);
+        if (gEnd == std::string::npos) break;
+        std::string block = content.substr(gStart, gEnd - gStart);
+        pos = gEnd + 7;
+
+        std::string relPath = extractXmlTag(block, "path");
+        if (relPath.empty()) continue;
+        if (relPath.rfind("./", 0) == 0) relPath = relPath.substr(2);
+
+        RomEntry entry;
+        entry.systemTag = systemTag;
+        entry.title = extractXmlTag(block, "name");
+        entry.description = extractXmlTag(block, "desc");
+        entry.developer = extractXmlTag(block, "developer");
+        entry.publisher = extractXmlTag(block, "publisher");
+        entry.genre = extractXmlTag(block, "genre");
+        std::string releasedate = extractXmlTag(block, "releasedate");
+        if (releasedate.size() >= 4) {
+            entry.releaseYear = releasedate.substr(0, 4);
+        }
+        std::string ratingStr = extractXmlTag(block, "rating");
+        if (!ratingStr.empty()) {
+            try {
+                float r = std::stof(ratingStr);
+                entry.rating = (r <= 1.0f) ? (r * 5.0f) : r;
+            } catch (...) {}
+        }
+        std::string playStr = extractXmlTag(block, "playcount");
+        if (!playStr.empty()) {
+            try { entry.playCount = std::stoi(playStr); } catch (...) {}
+        }
+        std::string favStr = extractXmlTag(block, "favorite");
+        entry.isFavorite = (toLower(favStr) == "true");
+
+        std::string img = extractXmlTag(block, "image");
+        if (img.empty()) img = extractXmlTag(block, "thumbnail");
+        if (!img.empty()) {
+            if (img.rfind("./", 0) == 0) img = img.substr(2);
+            fs::path imgP(img);
+            if (imgP.is_relative()) imgP = fs::path(systemDir) / imgP;
+            if (fs::exists(imgP)) entry.boxArtPath = imgP.string();
+        }
+
+        metadataByRelPath[relPath] = std::move(entry);
+    }
+}
+
+int RomScanner::scanAll(std::vector<GameSystem>& systems,
+                        std::map<std::string, std::vector<RomEntry>>& outBySystem,
+                        bool includeDemoWhenEmpty) {
+    outBySystem.clear();
+    int totalFound = 0;
+
+    // Apply persisted per-system emulator overrides
+    for (auto& sys : systems) {
+        auto it = state_.systemEmulatorOverride.find(sys.tag);
+        if (it != state_.systemEmulatorOverride.end()) {
+            for (size_t i = 0; i < sys.emulators.size(); ++i) {
+                if (sys.emulators[i].id == it->second) {
+                    sys.selectedEmulatorIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+    }
+
+    for (const auto& sys : systems) {
+        std::vector<RomEntry> entries;
+        fs::path sysDir = fs::path(romsRoot_) / sys.romFolder;
+
+        if (fs::exists(sysDir) && fs::is_directory(sysDir)) {
+            std::map<std::string, RomEntry> metaMap;
+            parseGamelistXml(sysDir.string(), sys.tag, metaMap);
+
+            std::error_code ec;
+            for (const auto& dirEntry : fs::recursive_directory_iterator(
+                     sysDir, fs::directory_options::skip_permission_denied, ec)) {
+                if (ec) { ec.clear(); continue; }
+                if (!dirEntry.is_regular_file()) continue;
+
+                const fs::path& p = dirEntry.path();
+                std::string fname = p.filename().string();
+                if (!fname.empty() && fname[0] == '.') continue;
+
+                // Skip media subfolders
+                std::string relStr = fs::relative(p, sysDir, ec).string();
+                if (relStr.rfind("images/", 0) == 0 || relStr.rfind("videos/", 0) == 0 ||
+                    relStr.rfind("manuals/", 0) == 0 || relStr.rfind("miximages/", 0) == 0) {
+                    continue;
+                }
+
+                std::string ext = toLower(p.extension().string());
+                bool allowed = std::find(sys.extensions.begin(), sys.extensions.end(), ext) != sys.extensions.end();
+                if (!allowed) continue;
+
+                RomEntry rom;
+                auto metaIt = metaMap.find(relStr);
+                if (metaIt != metaMap.end()) {
+                    rom = metaIt->second;
+                }
+                rom.systemTag = sys.tag;
+                rom.fileName = fname;
+                rom.absolutePath = p.string();
+                rom.id = makeRomId(sys.tag, rom.absolutePath);
+                if (rom.title.empty()) rom.title = cleanRomTitle(fname);
+                if (rom.developer.empty()) rom.developer = sys.manufacturer;
+                if (rom.publisher.empty()) rom.publisher = sys.manufacturer;
+                if (rom.genre.empty()) rom.genre = sys.generation + " Title";
+                if (rom.description.empty()) {
+                    rom.description = "Verified ROM mounted in " + rom.absolutePath +
+                                      ". Ready for launch via " + sys.emulators[sys.selectedEmulatorIdx].displayName + ".";
+                }
+
+                // Auto-discover boxart if gamelist.xml did not specify one
+                if (rom.boxArtPath.empty()) {
+                    std::string stem = p.stem().string();
+                    const char* artDirs[] = {"images", "miximages", "boxart", "media/covers"};
+                    const char* artExts[] = {".png", ".jpg", ".jpeg", "-image.png", "-thumb.png"};
+                    for (const char* ad : artDirs) {
+                        for (const char* ae : artExts) {
+                            fs::path candidate = sysDir / ad / (stem + ae);
+                            if (fs::exists(candidate)) {
+                                rom.boxArtPath = candidate.string();
+                                break;
+                            }
+                        }
+                        if (!rom.boxArtPath.empty()) break;
+                    }
+                }
+
+                if (state_.favorites.count(rom.id)) rom.isFavorite = true;
+                auto pcIt = state_.playCounts.find(rom.id);
+                if (pcIt != state_.playCounts.end()) rom.playCount += pcIt->second;
+                auto geIt = state_.gameEmulatorOverride.find(rom.id);
+                if (geIt != state_.gameEmulatorOverride.end()) rom.customEmulatorId = geIt->second;
+
+                entries.push_back(std::move(rom));
+                totalFound++;
+            }
+        }
+
+        outBySystem[sys.tag] = std::move(entries);
+    }
+
+    if (includeDemoWhenEmpty) {
+        std::set<std::string> hasPhysical;
+        for (const auto& [tag, list] : outBySystem) {
+            if (!list.empty()) hasPhysical.insert(tag);
+        }
+        auto demos = buildDemoCatalog();
+        for (auto& d : demos) {
+            if (hasPhysical.count(d.systemTag) == 0) {
+                if (state_.favorites.count(d.id)) d.isFavorite = true;
+                auto pcIt = state_.playCounts.find(d.id);
+                if (pcIt != state_.playCounts.end()) d.playCount += pcIt->second;
+                outBySystem[d.systemTag].push_back(d);
+            }
+        }
+    }
+
+    return totalFound;
+}
+
+void RomScanner::toggleFavorite(const std::string& romId) {
+    if (state_.favorites.count(romId)) {
+        state_.favorites.erase(romId);
+    } else {
+        state_.favorites.insert(romId);
+    }
+    saveState();
+}
+
+void RomScanner::incrementPlayCount(const std::string& romId) {
+    state_.playCounts[romId]++;
+    saveState();
+}
+
+void RomScanner::setSystemEmulatorOverride(const std::string& systemTag, const std::string& emuId) {
+    state_.systemEmulatorOverride[systemTag] = emuId;
+    saveState();
+}
+
+void RomScanner::setGameEmulatorOverride(const std::string& romId, const std::string& emuId) {
+    state_.gameEmulatorOverride[romId] = emuId;
+    saveState();
+}
+
+} // namespace scarab

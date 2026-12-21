@@ -11,4 +11,13 @@ prerotate_env "${WLR_CON_TRANSFORM}" "${ES_MODE%%x*}"
 
 scanout_reset_stale
 
+FRONTEND_PREF="scarab"
+if [ -f /storage/.config/scarab/frontend ]; then
+  FRONTEND_PREF=$(cat /storage/.config/scarab/frontend 2>/dev/null)
+fi
+
+if [ "${FRONTEND_PREF}" != "es" ] && [ -x /usr/bin/start_scarab.sh ]; then
+  exec /usr/bin/start_scarab.sh
+fi
+
 emulationstation --log-path /var/log --no-splash
