@@ -2,14 +2,14 @@
 # Copyright (C) 2024-present ROCKNIX (https://github.com/ROCKNIX)
 
 PKG_NAME="dolphin-sa"
-PKG_VERSION="6094cfcf7b8fba733b3116fdf3414d51c1c0e4a4" #2606
+PKG_VERSION="413bd3dad0c594edfba8c06d38d3836d4536f0ff" # 2612 (2026-12-21)
 PKG_LICENSE="GPL-2.0-or-later"
 PKG_SITE="https://github.com/dolphin-emu/dolphin"
 PKG_URL="${PKG_SITE}.git"
 PKG_DEPENDS_TARGET="toolchain libevdev libdrm ffmpeg zlib libpng lzo libusb zstd ecm openal-soft pulseaudio alsa-lib libfmt hidapi curl SDL3 qt6"
 PKG_LONGDESC="Dolphin is a GameCube / Wii / Triforce emulator, allowing you to play games for these two platforms on PC with improvements. "
 
-PKG_DOLPHIN_VERSION_MAJOR="2606"
+PKG_DOLPHIN_VERSION_MAJOR="2612"
 PKG_DOLPHIN_VERSION_MINOR="1"
 
 if [ "${OPENGL_SUPPORT}" = "yes" ]; then

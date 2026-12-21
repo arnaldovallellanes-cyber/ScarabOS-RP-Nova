@@ -1,0 +1,56 @@
+name: Build ScarabOS for Retroid Pocket Nova (SM8550)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: "Build mode: full (from-scratch Buildroot) or quick-image (repack latest SM8550 base + Scarab UI)"
+        required: true
+        default: "quick-image"
+        type: choice
+        options:
+          - quick-image
+          - full
+
+jobs:
+  build-scarabos-rpnova:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout ScarabOS-RP-Nova
+        uses: actions/checkout@v4
+
+      - name: Maximize runner disk space (full build)
+        if: ${{ inputs.build_mode == 'full' }}
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            g++-aarch64-linux-gnu libsdl2-dev squashfs-tools mtools parted gdisk zstd curl
+
+      - name: Build ScarabOS Quick Image (SM8550 / RP Nova)
+        if: ${{ inputs.build_mode != 'full' }}
+        run: |
+          chmod +x tools/build-scarab-image.sh
+          ./tools/build-scarab-image.sh
+
+      - name: Build Full From-Scratch ScarabOS SM8550 Image
+        if: ${{ inputs.build_mode == 'full' }}
+        run: |
+          sudo apt-get install -y -qq \
+            gcc make git unzip wget xz-utils bc gperf zip libxml-parser-perl \
+            xsltproc xfonts-utils default-jre-headless python3-dev texinfo
+          DEVICE=SM8550 ARCH=aarch64 DISTRO=ROCKNIX make image
+
+      - name: Upload ScarabOS RP Nova Image Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScarabOS-SM8550-RPNova
+          path: |
+            dist/ScarabOS-SM8550-RPNova-*.img.gz*
+            target/ScarabOS-SM8550*.img.gz*
+          if-no-files-found: warn

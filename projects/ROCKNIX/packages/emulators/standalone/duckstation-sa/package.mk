@@ -15,8 +15,8 @@ case ${TARGET_ARCH} in
     PKG_SHA256="c1366ee5933d80a9df7ec337bf023da6ebaf92518b65df8a76c0dcc177b17a82"
     ;;
   aarch64)
-    PKG_URL="${PKG_SITE}/releases/download/latest/DuckStation-arm64.AppImage"
-    PKG_SHA256="3cd9e8465a6979e98eea69f5c512d4764b9f1f9d8cc58422665eede4b0a3e045"
+    PKG_URL="${PKG_SITE}/releases/download/preview/DuckStation-arm64.AppImage"
+    PKG_SHA256="cd60b0bd05e24455f969fe70f9e3482afedd2a5e614495d086aabeab41993312"
     ;;
 esac
 

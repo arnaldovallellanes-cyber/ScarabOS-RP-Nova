@@ -1,0 +1,143 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# ScarabOS Hardware Controller for Retroid Pocket Nova (Qualcomm QCS8550 / SM8550)
+
+set -u
+
+CFG_DIR="/storage/.config/scarab"
+mkdir -p "${CFG_DIR}"
+
+CMD="${1:-}"
+ARG="${2:-}"
+
+set_power_profile() {
+  local mode="$1"
+  local gov="schedutil"
+  local gpu_gov="simple_ondemand"
+  local boost="0"
+
+  case "${mode}" in
+    eco)
+      gov="powersave"
+      gpu_gov="powersave"
+      ;;
+    balanced)
+      gov="schedutil"
+      gpu_gov="simple_ondemand"
+      ;;
+    performance)
+      gov="performance"
+      gpu_gov="msm-adreno-tz"
+      boost="1"
+      ;;
+    overdrive)
+      gov="performance"
+      gpu_gov="performance"
+      boost="1"
+      ;;
+  esac
+
+  for p in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+    [ -w "$p" ] && echo "${gov}" > "$p" 2>/dev/null || true
+  done
+
+  for g in /sys/class/devfreq/*gpu*/governor /sys/class/devfreq/*kgsl*/governor; do
+    if [ -w "$g" ]; then
+      echo "${gpu_gov}" > "$g" 2>/dev/null || echo "performance" > "$g" 2>/dev/null || true
+    fi
+  done
+
+  if [ "${boost}" = "1" ]; then
+    for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq; do
+      [ -r "$f" ] && cat "$f" > "${f%scaling_max_freq}scaling_min_freq" 2>/dev/null || true
+    done
+  else
+    for f in /sys/devices/system/cpu/cpufreq/policy*/cpuinfo_min_freq; do
+      [ -r "$f" ] && cat "$f" > "${f%cpuinfo_min_freq}scaling_min_freq" 2>/dev/null || true
+    done
+  fi
+
+  echo "${mode}" > "${CFG_DIR}/power_profile"
+}
+
+set_fan_profile() {
+  local mode="$1"
+  local pwm_val=""
+  local enable_val="2"
+
+  case "${mode}" in
+    auto)  enable_val="2"; pwm_val="" ;;
+    quiet) enable_val="1"; pwm_val="85" ;;
+    cool)  enable_val="1"; pwm_val="170" ;;
+    max)   enable_val="1"; pwm_val="255" ;;
+  esac
+
+  for hw in /sys/class/hwmon/hwmon*; do
+    if [ -w "${hw}/pwm1_enable" ]; then
+      echo "${enable_val}" > "${hw}/pwm1_enable" 2>/dev/null || true
+    fi
+    if [ -n "${pwm_val}" ] && [ -w "${hw}/pwm1" ]; then
+      echo "${pwm_val}" > "${hw}/pwm1" 2>/dev/null || true
+    fi
+  done
+
+  echo "${mode}" > "${CFG_DIR}/fan_profile"
+}
+
+set_refresh_rate() {
+  local hz="$1"
+  [ "${hz}" != "60" ] && hz="120"
+  if command -v kscreen-doctor >/dev/null 2>&1; then
+    kscreen-doctor "output.DSI-1.mode.1280x960@${hz}" 2>/dev/null || true
+  elif command -v wlr-randr >/dev/null 2>&1; then
+    wlr-randr --output DSI-1 --mode "1280x960@${hz}" 2>/dev/null || true
+  fi
+  echo "${hz}" > "${CFG_DIR}/refresh_hz"
+}
+
+set_brightness() {
+  local pct="$1"
+  for bl in /sys/class/backlight/*; do
+    if [ -r "${bl}/max_brightness" ] && [ -w "${bl}/brightness" ]; then
+      local max_b
+      max_b=$(cat "${bl}/max_brightness")
+      local target=$(( (max_b * pct) / 100 ))
+      [ "${target}" -lt 5 ] && target=5
+      echo "${target}" > "${bl}/brightness" 2>/dev/null || true
+      break
+    fi
+  done
+}
+
+set_volume() {
+  local pct="$1"
+  if command -v pactl >/dev/null 2>&1; then
+    pactl set-sink-volume @DEFAULT_SINK@ "${pct}%" 2>/dev/null || true
+  elif command -v wpctl >/dev/null 2>&1; then
+    wpctl set-volume @DEFAULT_AUDIO_SINK@ "${pct}%" 2>/dev/null || true
+  elif command -v amixer >/dev/null 2>&1; then
+    amixer sset Master "${pct}%" 2>/dev/null || true
+  fi
+}
+
+case "${CMD}" in
+  power)      set_power_profile "${ARG}" ;;
+  fan)        set_fan_profile "${ARG}" ;;
+  refresh)    set_refresh_rate "${ARG}" ;;
+  brightness) set_brightness "${ARG}" ;;
+  volume)     set_volume "${ARG}" ;;
+  frontend)
+    if [ "${ARG}" = "es" ]; then
+      echo "es" > "${CFG_DIR}/frontend"
+    else
+      echo "scarab" > "${CFG_DIR}/frontend"
+    fi
+    ;;
+  sleep)      systemctl suspend ;;
+  reboot)     systemctl reboot ;;
+  shutdown)   systemctl poweroff ;;
+  *)
+    echo "Usage: scarab-hwctl {power|fan|refresh|brightness|volume|frontend|sleep|reboot|shutdown} [arg]"
+    exit 1
+    ;;
+esac

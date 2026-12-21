@@ -2,7 +2,7 @@
 # Copyright (C) 2024-present ROCKNIX (https://github.com/ROCKNIX)
 
 PKG_NAME="vita3kplus-sa"
-PKG_VERSION="5581fb1151451fbedc64265d01742483908b87b4"
+PKG_VERSION="40d85c4f25926c43540db00e9e6dfddbc4c438ca" # 2026-12-20
 PKG_LICENSE="GPLv2"
 PKG_SITE="https://github.com/nckstwrt/Vita3K-Plus"
 PKG_URL="${PKG_SITE}.git"

@@ -2,7 +2,7 @@
 # Copyright (C) 2024-present ROCKNIX (https://github.com/ROCKNIX)
 
 PKG_NAME="cemu-sa"
-PKG_VERSION="6f6c1299e29fa6e1062ae283a035b4ef787cc397"
+PKG_VERSION="cf79c58637cdac3b136f975d8141a925cd706095" # 2026-12-21
 PKG_LICENSE="MPL-2.0"
 PKG_SITE="https://github.com/cemu-project/Cemu"
 PKG_URL="${PKG_SITE}.git"
