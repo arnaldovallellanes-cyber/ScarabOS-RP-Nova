@@ -4,13 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "Build mode: full (from-scratch Buildroot) or quick-image (repack latest SM8550 base + Scarab UI)"
+        description: "Build mode: quick-image (repack SM8550 base + Scarab UI + Dec 2026 emulators) or full (Buildroot)"
         required: true
         default: "quick-image"
         type: choice
         options:
           - quick-image
           - full
+      release_tag:
+        description: "Optional GitHub Release tag to publish the .img.gz directly (e.g. v20261221-rpnova)"
+        required: false
+        default: "v20261221-rpnova"
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
   build-scarabos-rpnova:
@@ -20,8 +28,7 @@ jobs:
       - name: Checkout ScarabOS-RP-Nova
         uses: actions/checkout@v4
 
-      - name: Maximize runner disk space (full build)
-        if: ${{ inputs.build_mode == 'full' }}
+      - name: Maximize runner disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h
@@ -34,6 +41,8 @@ jobs:
 
       - name: Build ScarabOS Quick Image (SM8550 / RP Nova)
         if: ${{ inputs.build_mode != 'full' }}
+        env:
+          WORK_DIR: ${{ runner.temp }}/scarab-work
         run: |
           chmod +x tools/build-scarab-image.sh
           ./tools/build-scarab-image.sh
@@ -45,6 +54,21 @@ jobs:
             gcc make git unzip wget xz-utils bc gperf zip libxml-parser-perl \
             xsltproc xfonts-utils default-jre-headless python3-dev texinfo
           DEVICE=SM8550 ARCH=aarch64 DISTRO=ROCKNIX make image
+
+      - name: Publish Image to GitHub Release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          FILES=$(ls dist/ScarabOS-SM8550-RPNova*.img.gz* target/ScarabOS-SM8550*.img.gz* 2>/dev/null || true)
+          if [ -z "$FILES" ]; then
+            echo "No image files found to upload!"
+            exit 1
+          fi
+          if ! gh release view "${{ inputs.release_tag }}" >/dev/null 2>&1; then
+            gh release create "${{ inputs.release_tag }}" --title "ScarabOS RP Nova (${{ inputs.release_tag }})" --notes "Automated ScarabOS SM8550 Retroid Pocket Nova image build."
+          fi
+          gh release upload "${{ inputs.release_tag }}" $FILES --clobber
 
       - name: Upload ScarabOS RP Nova Image Artifact
         uses: actions/upload-artifact@v4
