@@ -77,6 +77,25 @@ install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/emulators/standalone/ede
   "${SQFS_ROOT}/usr/bin/start_eden.sh"
 
 # 3. Upgraded Dec 2026 ARM64 Emulators (verified 0 missing shared libs)
+if [ ! -f "${EMUS_DIR}/DuckStation-arm64.AppImage" ]; then
+  echo "  -> Fetching DuckStation preview ARM64"
+  curl -fL "https://github.com/stenzek/duckstation/releases/download/preview/DuckStation-arm64.AppImage" \
+    -o "${EMUS_DIR}/DuckStation-arm64.AppImage" || true
+fi
+if [ ! -f "${EMUS_DIR}/gopher64" ]; then
+  echo "  -> Fetching Gopher64 v1.2.6 ARM64"
+  curl -fL "https://github.com/gopher64/gopher64/releases/download/v1.2.6/gopher64-linux-aarch64" \
+    -o "${EMUS_DIR}/gopher64" || true
+fi
+if [ ! -d "${EMUS_DIR}/armsx2-unpacked" ]; then
+  echo "  -> Fetching ARMSX2 v3.0.4+ SDL-Handheld ARM64"
+  if curl -fL "https://github.com/ARMSX2/ARMSX2/releases/download/nightly-20261220/ARMSX2-nightly-20261220-30f990c113-Linux-arm64-SDL-handheld.tar.zst" \
+    -o "${EMUS_DIR}/armsx2-handheld.tar.zst"; then
+    mkdir -p "${EMUS_DIR}/armsx2-unpacked"
+    tar --use-compress-program=unzstd -xf "${EMUS_DIR}/armsx2-handheld.tar.zst" -C "${EMUS_DIR}/armsx2-unpacked"
+  fi
+fi
+
 if [ -f "${EMUS_DIR}/DuckStation-arm64.AppImage" ]; then
   echo "  -> Upgrading DuckStation to Dec 2026 preview ARM64"
   install -m 0755 "${EMUS_DIR}/DuckStation-arm64.AppImage" "${SQFS_ROOT}/usr/bin/duckstation-sa"
@@ -142,6 +161,12 @@ mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${NEW_SQFS}" ::SYSTEM
 if mdir -i "${OUT_RAW}@@${PART1_OFFSET}" ::SYSTEM.md5 >/dev/null 2>&1; then
   mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${WORK_DIR}/extract/SYSTEM.md5" ::SYSTEM.md5
 fi
+
+echo "=== Zero-filling unused FAT32 boot partition space for smaller .img.gz ==="
+dd if=/dev/zero of="${WORK_DIR}/extract/zerofill.bin" bs=1M count=320 status=none
+mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${WORK_DIR}/extract/zerofill.bin" ::ZEROFILL.TMP 2>/dev/null || true
+mdel -i "${OUT_RAW}@@${PART1_OFFSET}" ::ZEROFILL.TMP 2>/dev/null || true
+rm -f "${WORK_DIR}/extract/zerofill.bin"
 
 echo "=== Verifying final FAT32 boot partition ==="
 mdir -i "${OUT_RAW}@@${PART1_OFFSET}"
