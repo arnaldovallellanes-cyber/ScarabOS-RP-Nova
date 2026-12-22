@@ -162,6 +162,49 @@ if mdir -i "${OUT_RAW}@@${PART1_OFFSET}" ::SYSTEM.md5 >/dev/null 2>&1; then
   mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${WORK_DIR}/extract/SYSTEM.md5" ::SYSTEM.md5
 fi
 
+# Update OpenABL/systemd-boot menu display title to ScarabOS (preserve boot=LABEL=ROCKNIX)
+if mdir -i "${OUT_RAW}@@${PART1_OFFSET}" ::loader/entries/rocknix.conf >/dev/null 2>&1; then
+  mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" ::loader/entries/rocknix.conf "${WORK_DIR}/extract/rocknix.conf"
+  sed -i -E 's/^title[[:space:]]+.*/title      ScarabOS (RP Nova)/' "${WORK_DIR}/extract/rocknix.conf"
+  sed -i -E "s/^version[[:space:]]+.*/version    ${DATE_TAG}/" "${WORK_DIR}/extract/rocknix.conf"
+  mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${WORK_DIR}/extract/rocknix.conf" ::loader/entries/rocknix.conf
+fi
+
+# Strictly verify OpenABL SM8550 & Retroid Pocket Nova DTB are present in the image
+echo "=== Verifying OpenABL SM8550 & RP Nova DTB inside image ==="
+for req in "::openabl/abl_signed-SM8550.elf" "::openabl/backup_abl.sh" "::openabl/flash_abl.sh" "::openabl/restore_backup_abl.sh" "::dtbs/qcs8550-retroidpocket-rpnova.dtb"; do
+  if ! mdir -i "${OUT_RAW}@@${PART1_OFFSET}" "${req}" >/dev/null 2>&1; then
+    echo "ERROR: Required boot file missing from image: ${req}" >&2
+    exit 1
+  fi
+done
+
+# Always package standalone OpenABL SM8550 zip for GitHub Releases
+echo "=== Packaging standalone ScarabOS-OpenABL-SM8550.zip for Release ==="
+OPENABL_STAGE="${WORK_DIR}/extract/openabl-pkg/openabl"
+rm -rf "${WORK_DIR}/extract/openabl-pkg"
+mkdir -p "${OPENABL_STAGE}"
+mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" ::openabl/abl_signed-SM8550.elf "${OPENABL_STAGE}/"
+mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" ::openabl/backup_abl.sh "${OPENABL_STAGE}/"
+mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" ::openabl/flash_abl.sh "${OPENABL_STAGE}/"
+mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" ::openabl/restore_backup_abl.sh "${OPENABL_STAGE}/"
+cat > "${OPENABL_STAGE}/README-OPENABL.txt" <<'EOF'
+ScarabOS OpenABL Bootloader Package for Retroid Pocket Nova (SM8550 / QCS8550)
+=============================================================================
+Note: OpenABL is ALREADY bundled inside /openabl/ on the ScarabOS microSD image.
+This standalone archive is provided for convenience in GitHub Releases.
+
+Installation (only needed once if your RP Nova still has the stock Retroid ABL):
+1. Copy the 'openabl' folder to /sdcard/openabl in Android on your Retroid Pocket Nova.
+2. FIRST run backup_abl.sh as root (Retroid Settings -> Handheld Settings -> Advanced -> Run script as Root)
+   and copy the generated /sdcard/openabl/abl_a.img and abl_b.img to a safe backup on your PC!
+3. Then run flash_abl.sh as root to install abl_signed-SM8550.elf into abl_a and abl_b.
+4. Insert your flashed ScarabOS microSD, reboot into OpenABL, and select Retroid Pocket Nova.
+To revert to stock ABL later, run restore_backup_abl.sh with your saved abl_a.img / abl_b.img.
+EOF
+(cd "${WORK_DIR}/extract/openabl-pkg" && zip -q -r "${OUT_DIR}/ScarabOS-OpenABL-SM8550.zip" openabl)
+(cd "${OUT_DIR}" && sha256sum ScarabOS-OpenABL-SM8550.zip > ScarabOS-OpenABL-SM8550.zip.sha256)
+
 echo "=== Zero-filling unused FAT32 boot partition space for smaller .img.gz ==="
 dd if=/dev/zero of="${WORK_DIR}/extract/zerofill.bin" bs=1M count=320 status=none
 mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${WORK_DIR}/extract/zerofill.bin" ::ZEROFILL.TMP 2>/dev/null || true
@@ -174,6 +217,6 @@ mdir -i "${OUT_RAW}@@${PART1_OFFSET}"
 echo "=== Compressing final flashable image ==="
 gzip -c -6 "${OUT_RAW}" > "${OUT_DIR}/${OUT_IMG_NAME}.gz"
 (cd "${OUT_DIR}" && sha256sum "${OUT_IMG_NAME}.gz" > "${OUT_IMG_NAME}.gz.sha256")
-ls -lh "${OUT_DIR}/${OUT_IMG_NAME}.gz" "${OUT_DIR}/${OUT_IMG_NAME}.gz.sha256"
-cat "${OUT_DIR}/${OUT_IMG_NAME}.gz.sha256"
+ls -lh "${OUT_DIR}/${OUT_IMG_NAME}.gz" "${OUT_DIR}/${OUT_IMG_NAME}.gz.sha256" "${OUT_DIR}/ScarabOS-OpenABL-SM8550.zip" "${OUT_DIR}/ScarabOS-OpenABL-SM8550.zip.sha256"
+cat "${OUT_DIR}/${OUT_IMG_NAME}.gz.sha256" "${OUT_DIR}/ScarabOS-OpenABL-SM8550.zip.sha256"
 echo "=== DONE! Flash ${OUT_DIR}/${OUT_IMG_NAME}.gz to microSD with balenaEtcher / Raspberry Pi Imager ==="
