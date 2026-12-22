@@ -21,8 +21,13 @@ stop_rgb_daemon() {
 
 apply_raw_rgb() {
   local br="$1" rr="$2" rg="$3" rb="$4" lr="$5" lg="$6" lb="$7"
+  if [ -x "/usr/lib/autostart/quirks/devices/Retroid Pocket Nova/bin/analog_sticks_ledcontrol" ]; then
+    "/usr/lib/autostart/quirks/devices/Retroid Pocket Nova/bin/analog_sticks_ledcontrol" \
+      "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" </dev/null 2>/dev/null || true
+    return
+  fi
   if [ -x /usr/bin/analog_sticks_ledcontrol ]; then
-    /usr/bin/analog_sticks_ledcontrol "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" 2>/dev/null || true
+    /usr/bin/analog_sticks_ledcontrol "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" </dev/null 2>/dev/null || true
     return
   fi
   local base="/sys/devices/platform"
@@ -32,6 +37,13 @@ apply_raw_rgb() {
     [ -w "${base}/multi-ledr${n}/leds/rgb:r${n}/brightness" ] && echo "${br}" > "${base}/multi-ledr${n}/leds/rgb:r${n}/brightness" 2>/dev/null || true
     [ -w "${base}/multi-ledr${n}/leds/rgb:r${n}/multi_intensity" ] && echo "${rb} ${rg} ${rr}" > "${base}/multi-ledr${n}/leds/rgb:r${n}/multi_intensity" 2>/dev/null || true
   done
+}
+
+set_rocknix_led_mode() {
+  local lmode="$1"
+  if [ -f /etc/profile.d/001-functions ]; then
+    ( . /etc/profile.d/001-functions && set_setting led.color "${lmode}" ) </dev/null >/dev/null 2>&1 || true
+  fi
 }
 
 set_rgb() {
@@ -55,24 +67,23 @@ EOF
 
   case "${mode}" in
     off)
-      systemctl stop batteryledstatus.service 2>/dev/null || true
+      set_rocknix_led_mode off
+      systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
       apply_raw_rgb 0 0 0 0 0 0 0
-      [ -x /usr/bin/ledcontrol ] && /usr/bin/ledcontrol off 2>/dev/null || true
       ;;
     battery)
       apply_raw_rgb 0 0 0 0 0 0 0
-      if [ -x /usr/bin/ledcontrol ]; then
-        /usr/bin/ledcontrol battery 2>/dev/null || true
-      else
-        systemctl restart batteryledstatus.service 2>/dev/null || true
-      fi
+      set_rocknix_led_mode battery
+      systemctl restart batteryledstatus.service </dev/null 2>/dev/null || true
       ;;
     static)
-      systemctl stop batteryledstatus.service 2>/dev/null || true
+      set_rocknix_led_mode rgb
+      systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
       apply_raw_rgb "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}"
       ;;
     breathing)
-      systemctl stop batteryledstatus.service 2>/dev/null || true
+      set_rocknix_led_mode rgb
+      systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
       (
         step=0
         while true; do
@@ -88,11 +99,12 @@ EOF
           step=$(( step + 1 ))
           sleep 0.08
         done
-      ) >/dev/null 2>&1 &
+      ) </dev/null >/dev/null 2>&1 &
       echo $! > "${RGB_DAEMON_PID}"
       ;;
     rainbow)
-      systemctl stop batteryledstatus.service 2>/dev/null || true
+      set_rocknix_led_mode rgb
+      systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
       (
         hue=0
         while true; do
@@ -133,22 +145,34 @@ restore_rgb() {
 
 net_status() {
   local airplane=0 wifi=0 bt=0 ssid="" ip="" signal=0
-  if command -v rfkill >/dev/null 2>&1; then
-    if ! rfkill list 2>/dev/null | grep -q "Soft blocked: no"; then
+  local rfkill_bin=""
+  command -v rfkill >/dev/null 2>&1 && rfkill_bin="rfkill"
+  [ -z "${rfkill_bin}" ] && [ -x /usr/sbin/rfkill ] && rfkill_bin="/usr/sbin/rfkill"
+  if [ -n "${rfkill_bin}" ]; then
+    local rf_out
+    rf_out=$(timeout 2 "${rfkill_bin}" list </dev/null 2>/dev/null || true)
+    if [ -n "${rf_out}" ] && ! echo "${rf_out}" | grep -q "Soft blocked: no"; then
       airplane=1
     fi
   fi
   if command -v nmcli >/dev/null 2>&1; then
-    [ "$(nmcli -t -f WIFI general 2>/dev/null | head -n1)" = "enabled" ] && wifi=1
+    [ "$(timeout 2 nmcli -t -f WIFI general </dev/null 2>/dev/null | head -n1)" = "enabled" ] && wifi=1
     local active_line
-    active_line=$(nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi list 2>/dev/null | grep '^yes:' | head -n1 || true)
+    # CRITICAL: --rescan no prevents blocking active Wi-Fi scan on every status poll
+    active_line=$(timeout 2 nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi list --rescan no </dev/null 2>/dev/null | grep '^yes:' | head -n1 || true)
     if [ -n "${active_line}" ]; then
       ssid=$(echo "${active_line}" | cut -d: -f2)
       signal=$(echo "${active_line}" | cut -d: -f3)
     fi
   fi
-  if command -v bluetoothctl >/dev/null 2>&1; then
-    bluetoothctl show 2>/dev/null | grep -q "Powered: yes" && bt=1
+  # CRITICAL: NEVER call bluetoothctl unless bluetoothd is actually running!
+  # In BlueZ, `bluetoothctl show` hangs forever when bluetoothd is stopped (default on fresh flash).
+  if pidof bluetoothd >/dev/null 2>&1; then
+    if command -v bluetoothctl >/dev/null 2>&1; then
+      timeout 1 bluetoothctl show </dev/null 2>/dev/null | grep -q "Powered: yes" && bt=1
+    else
+      bt=1
+    fi
   fi
   local wdev
   wdev=$(ls /sys/class/net 2>/dev/null | grep -m1 '^wlan' || true)
@@ -165,6 +189,9 @@ net_status() {
 
 net_cmd() {
   local action="${1:-status}"
+  local rfkill_bin=""
+  command -v rfkill >/dev/null 2>&1 && rfkill_bin="rfkill"
+  [ -z "${rfkill_bin}" ] && [ -x /usr/sbin/rfkill ] && rfkill_bin="/usr/sbin/rfkill"
   case "${action}" in
     status)
       net_status
@@ -172,40 +199,50 @@ net_cmd() {
     airplane)
       local state="${2:-off}"
       if [ "${state}" = "on" ]; then
-        command -v nmcli >/dev/null 2>&1 && nmcli radio all off 2>/dev/null || true
-        command -v rfkill >/dev/null 2>&1 && rfkill block all 2>/dev/null || true
+        command -v nmcli >/dev/null 2>&1 && timeout 3 nmcli radio all off </dev/null 2>/dev/null || true
+        [ -n "${rfkill_bin}" ] && timeout 2 "${rfkill_bin}" block all </dev/null 2>/dev/null || true
         echo "on" > "${CFG_DIR}/airplane_mode"
       else
-        command -v rfkill >/dev/null 2>&1 && rfkill unblock all 2>/dev/null || true
-        command -v nmcli >/dev/null 2>&1 && nmcli radio all on 2>/dev/null || true
+        [ -n "${rfkill_bin}" ] && timeout 2 "${rfkill_bin}" unblock all </dev/null 2>/dev/null || true
+        command -v nmcli >/dev/null 2>&1 && timeout 3 nmcli radio all on </dev/null 2>/dev/null || true
         echo "off" > "${CFG_DIR}/airplane_mode"
       fi
       ;;
     wifi)
       local state="${2:-on}"
       if [ "${state}" = "on" ]; then
-        command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi 2>/dev/null || true
-        command -v nmcli >/dev/null 2>&1 && nmcli radio wifi on 2>/dev/null || true
+        [ -n "${rfkill_bin}" ] && timeout 2 "${rfkill_bin}" unblock wifi </dev/null 2>/dev/null || true
+        command -v nmcli >/dev/null 2>&1 && timeout 3 nmcli radio wifi on </dev/null 2>/dev/null || true
         echo "off" > "${CFG_DIR}/airplane_mode"
       else
-        command -v nmcli >/dev/null 2>&1 && nmcli radio wifi off 2>/dev/null || true
+        command -v nmcli >/dev/null 2>&1 && timeout 3 nmcli radio wifi off </dev/null 2>/dev/null || true
       fi
       ;;
     bt)
       local state="${2:-on}"
       if [ "${state}" = "on" ]; then
-        command -v rfkill >/dev/null 2>&1 && rfkill unblock bluetooth 2>/dev/null || true
-        command -v bluetoothctl >/dev/null 2>&1 && bluetoothctl power on >/dev/null 2>&1 || true
+        [ -n "${rfkill_bin}" ] && timeout 2 "${rfkill_bin}" unblock bluetooth </dev/null 2>/dev/null || true
+        if [ -x /usr/bin/rocknix-bluetooth ]; then
+          timeout 4 /usr/bin/rocknix-bluetooth enable </dev/null >/dev/null 2>&1 || true
+        fi
+        if pidof bluetoothd >/dev/null 2>&1 && command -v bluetoothctl >/dev/null 2>&1; then
+          timeout 2 bluetoothctl power on </dev/null >/dev/null 2>&1 || true
+        fi
         echo "off" > "${CFG_DIR}/airplane_mode"
       else
-        command -v bluetoothctl >/dev/null 2>&1 && bluetoothctl power off >/dev/null 2>&1 || true
+        if pidof bluetoothd >/dev/null 2>&1 && command -v bluetoothctl >/dev/null 2>&1; then
+          timeout 2 bluetoothctl power off </dev/null >/dev/null 2>&1 || true
+        fi
+        if [ -x /usr/bin/rocknix-bluetooth ]; then
+          timeout 4 /usr/bin/rocknix-bluetooth disable </dev/null >/dev/null 2>&1 || true
+        fi
       fi
       ;;
     scan)
       if command -v nmcli >/dev/null 2>&1; then
-        nmcli dev wifi rescan >/dev/null 2>&1 || true
+        timeout 6 nmcli dev wifi rescan </dev/null >/dev/null 2>&1 || true
         sleep 1
-        nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID dev wifi list 2>/dev/null \
+        timeout 4 nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID dev wifi list --rescan no </dev/null 2>/dev/null \
           | awk -F: 'NF>=4 && $4!="" { if (!seen[$4]++) print $1 "|" $2 "|" $3 "|" $4 }' \
           | head -n 25
       fi
@@ -216,18 +253,18 @@ net_cmd() {
       if [ -z "${ssid}" ] || ! command -v nmcli >/dev/null 2>&1; then
         exit 1
       fi
-      nmcli connection delete "${ssid}" >/dev/null 2>&1 || true
+      timeout 4 nmcli connection delete "${ssid}" </dev/null >/dev/null 2>&1 || true
       if [ -n "${psk}" ]; then
-        nmcli dev wifi connect "${ssid}" password "${psk}"
+        timeout 15 nmcli dev wifi connect "${ssid}" password "${psk}" </dev/null
       else
-        nmcli dev wifi connect "${ssid}"
+        timeout 15 nmcli dev wifi connect "${ssid}" </dev/null
       fi
       ;;
     disconnect)
       local wdev
       wdev=$(ls /sys/class/net 2>/dev/null | grep -m1 '^wlan' || true)
       if [ -n "${wdev}" ] && command -v nmcli >/dev/null 2>&1; then
-        nmcli device disconnect "${wdev}" >/dev/null 2>&1 || true
+        timeout 4 nmcli device disconnect "${wdev}" </dev/null >/dev/null 2>&1 || true
       fi
       ;;
   esac
@@ -283,12 +320,15 @@ set_fan_profile() {
 set_refresh_rate() {
   local hz="$1"
   [ "${hz}" != "60" ] && hz="120"
-  if command -v swaymsg >/dev/null 2>&1; then
-    swaymsg "output DSI-1 mode 1280x960@${hz}Hz" 2>/dev/null || true
-  elif command -v kscreen-doctor >/dev/null 2>&1; then
-    kscreen-doctor "output.DSI-1.mode.1280x960@${hz}" 2>/dev/null || true
-  elif command -v wlr-randr >/dev/null 2>&1; then
-    wlr-randr --output DSI-1 --mode "1280x960@${hz}" 2>/dev/null || true
+  if command -v wlr-randr >/dev/null 2>&1; then
+    local out res
+    out=$(timeout 2 wlr-randr </dev/null 2>/dev/null | awk 'NR==1{print $1;}' || true)
+    res=$(timeout 2 wlr-randr </dev/null 2>/dev/null | awk -v o="${out}" '$1==o{h=1;next} /^[^ ]/{h=0} h&&f{print $1;exit} h&&/Modes:/{f=1}' || true)
+    if [ -n "${out}" ] && [ -n "${res}" ]; then
+      timeout 2 wlr-randr --output "${out}" --mode "${res}@${hz}" </dev/null 2>/dev/null || true
+    fi
+  elif command -v swaymsg >/dev/null 2>&1; then
+    timeout 2 swaymsg "output DSI-1 mode 1280x960@${hz}Hz" </dev/null 2>/dev/null || true
   fi
   echo "${hz}" > "${CFG_DIR}/refresh_hz"
 }

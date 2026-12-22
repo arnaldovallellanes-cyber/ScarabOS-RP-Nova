@@ -93,6 +93,11 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    // Prefer opengles2 on embedded Wayland/Zink unless caller explicitly overrides SDL_RENDER_DRIVER
+    if (!std::getenv("SDL_RENDER_DRIVER") && screenshotPath.empty()) {
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
+    }
+
     Uint32 winFlags = SDL_WINDOW_SHOWN;
     if (!windowed && screenshotPath.empty()) {
         winFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
@@ -108,16 +113,32 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    SDL_Renderer* sdlRen = SDL_CreateRenderer(
-        window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!sdlRen) {
+    SDL_Renderer* sdlRen = nullptr;
+    const char* reqDrv = std::getenv("SDL_RENDER_DRIVER");
+    if (reqDrv && std::string(reqDrv) == "software") {
         sdlRen = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+    } else {
+        sdlRen = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        if (!sdlRen) {
+            SDL_SetHint(SDL_HINT_RENDER_DRIVER, "");
+            sdlRen = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+        }
+        if (!sdlRen) {
+            sdlRen = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+        }
     }
     if (!sdlRen) {
         std::cerr << "SDL_CreateRenderer failed: " << SDL_GetError() << "\n";
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
+    }
+
+    SDL_RendererInfo renInfo{};
+    if (SDL_GetRendererInfo(sdlRen, &renInfo) == 0) {
+        const char* vdrv = SDL_GetCurrentVideoDriver();
+        std::cout << "ScarabOS UI Ready: video=" << (vdrv ? vdrv : "unknown")
+                  << " renderer=" << (renInfo.name ? renInfo.name : "unknown") << std::endl;
     }
 
     SDL_RenderSetLogicalSize(sdlRen, 1280, 960);
@@ -141,7 +162,9 @@ int main(int argc, char* argv[]) {
 
     HardwareController hwCtl;
     HardwareStatus hw;
-    hwCtl.poll(hw);
+    if (!screenshotPath.empty()) {
+        hwCtl.poll(hw);
+    }
 
     if (startScreen == "gamelist") {
         ui.screen = ScreenMode::GameList;
@@ -919,13 +942,18 @@ int main(int argc, char* argv[]) {
         if (std::fabs(diff) > 0.005f) ui.carouselAnimIndex += diff * 0.22f;
         else ui.carouselAnimIndex = targetIdx;
 
+        renderer.render(ui, systems, romsBySystem, activeGames, hw);
+
+        static bool firstFrameDone = false;
         uint32_t now = SDL_GetTicks();
-        if (now - lastHwPoll > 4000) {
+        if (!firstFrameDone) {
+            firstFrameDone = true;
+            hwCtl.poll(hw);
+            lastHwPoll = now;
+        } else if (now - lastHwPoll > 6000) {
             hwCtl.poll(hw);
             lastHwPoll = now;
         }
-
-        renderer.render(ui, systems, romsBySystem, activeGames, hw);
         SDL_Delay(8);
     }
 
