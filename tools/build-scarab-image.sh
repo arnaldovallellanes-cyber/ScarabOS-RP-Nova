@@ -63,6 +63,7 @@ echo "=== [4/6] Injecting ScarabOS Frontend, RP Nova Tuning & Latest ARM64 Emula
 # 1. Scarab UI + Hardware Control + Default Wayland Launcher
 install -m 0755 "${WORK_DIR}/build-aarch64/scarab-ui" "${SQFS_ROOT}/usr/bin/scarab-ui"
 install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/ui/scarab-ui/sources/scarab-hwctl" "${SQFS_ROOT}/usr/bin/scarab-hwctl"
+install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/ui/scarab-ui/sources/scarab-webdrop.py" "${SQFS_ROOT}/usr/bin/scarab-webdrop.py"
 install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/ui/scarab-ui/sources/start_scarab.sh" "${SQFS_ROOT}/usr/bin/start_scarab.sh"
 install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/ui/emulationstation/sources/start_es.sh" "${SQFS_ROOT}/usr/bin/start_es.sh"
 mkdir -p "${SQFS_ROOT}/usr/config/modules"
@@ -159,6 +160,11 @@ HW_DEVICE="SM8550"
 HW_ARCH="aarch64"
 HW_CPU="Snapdragon 8 Gen 2"
 DISTRO_DEVICE="SM8550"
+EOF
+
+cat > "${SQFS_ROOT}/etc/scarab-release" <<EOF
+SCARAB_TAG="${SCARAB_RELEASE_TAG:-v${DATE_TAG}-rpnova}"
+OS_VERSION="${DATE_TAG}"
 EOF
 
 # Preserve /usr/cache/shadow (mode 0000 in upstream SquashFS) so root login works cleanly

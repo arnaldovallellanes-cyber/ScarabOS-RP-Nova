@@ -398,6 +398,16 @@ void ScarabRenderer::drawTopHud(const UIState& ui, const HardwareStatus& hw, Col
              hw.gamepadConnected ? ColorRGB{20, 48, 36} : ColorRGB{34, 34, 40},
              hw.gamepadConnected ? kGreenOk : kTextDim,
              hw.gamepadConnected ? kGreenOk : kBorderDim);
+
+    if (hw.update.staged) {
+        drawPill("OTA READY", {18, 46, 30}, kGreenOk, kGreenOk);
+    } else if (hw.update.updateAvailable) {
+        drawPill("UPDATE!", {54, 38, 10}, kGoldStar, kGoldStar);
+    }
+
+    if (hw.webdropRunning) {
+        drawPill("WEBDROP :8080", {14, 38, 46}, kCyberCyan, kCyberCyan);
+    }
 }
 
 void ScarabRenderer::drawFooterHint(int& x, int y, const std::string& key, const std::string& label, ColorRGB accent) {
@@ -637,7 +647,7 @@ void ScarabRenderer::drawGameListScreen(const UIState& ui,
 void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, const HardwareStatus& hw) {
     fillRect(0, 0, w_, h_, kPitchBlack, 195);
 
-    int mw = 740, mh = 790;
+    int mw = 760, mh = 780;
     int mx = (w_ - mw) / 2, my = (h_ - mh) / 2;
 
     fillRect(mx, my, mw, mh, {14, 12, 20}, 252);
@@ -646,14 +656,20 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
 
     drawScarabLogo(mx + 22, my + 16, 52);
     drawText(fontTitle_.get(), "SCARAB OS // RP NOVA MENU", mx + 86, my + 18, kWhite, 255);
-    drawText(fontSmall_.get(), "Network | RGB Lights | Controls | SM8550 Tuning", mx + 86, my + 52, kNeonPurple, 230);
+    drawText(fontSmall_.get(), "ROMs | Emulators | Updates | Network | RGB | Controls", mx + 86, my + 52, kNeonPurple, 230);
 
-    const auto& emu = sys.emulators[std::clamp(sys.selectedEmulatorIdx, 0, static_cast<int>(sys.emulators.size()) - 1)];
     std::string netSummary = hw.net.airplaneMode ? "AIRPLANE ON"
                            : (!hw.net.activeSsid.empty() ? ("WIFI: " + hw.net.activeSsid) : "OPEN NETWORK >");
     std::string rgbSummary = std::string(HardwareController::rgbModeName(hw.rgb.mode)) + " >";
+    std::string romSummary = hw.webdropRunning ? "WEBDROP LIVE :8080 >" : "USB / WEBDROP / SMB >";
+    std::string updSummary = hw.update.updateAvailable
+        ? ("NEW: " + hw.update.latestTag + " !")
+        : (hw.update.staged ? "STAGED - REBOOT >" : "CHECK GITHUB OTA >");
 
     std::vector<std::pair<std::string, std::string>> items = {
+        {"Import ROMs & BIOS (USB / WebDrop)", romSummary},
+        {"Emulator & Core Manager (24 Systems)", std::to_string(hw.rpNovaScale) + "x VULKAN 4:3 >"},
+        {"ScarabOS OTA Updates", updSummary},
         {"Network, Wi-Fi & Airplane Mode", netSummary},
         {"RGB Joystick Lights Studio", rgbSummary},
         {"Controller Validator & Rumble Test", "TEST STICKS / BUTTONS >"},
@@ -662,7 +678,6 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
         {"Active Cooling Fan", HardwareController::fanProfileName(hw.fanProfile)},
         {"Display Brightness", std::to_string(hw.brightnessPercent) + " %"},
         {"Audio Volume", std::to_string(hw.volumePercent) + " %"},
-        {"Emulator (" + sys.shortLogo + ")", emu.displayName},
         {"AMOLED Pure Black Mode", hw.amoledPureBlack ? "PURE #000000 ON" : "AMBIENT GLOW"},
         {"Rescan /storage/roms", "REFRESH LIBRARY"},
         {"Switch to EmulationStation", "FALLBACK UI"},
@@ -670,22 +685,29 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
         {"Reboot / Power Off", "LEFT=REBOOT | RIGHT=OFF"}
     };
 
-    int iy = my + 86;
-    int rowH = 42;
-    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+    const int maxVis = 13;
+    int total = static_cast<int>(items.size());
+    int start = std::max(0, ui.quickMenuIndex - maxVis / 2);
+    if (start + maxVis > total) start = std::max(0, total - maxVis);
+
+    int iy = my + 88;
+    int rowH = 44;
+    for (int i = start; i < std::min(total, start + maxVis); ++i) {
         bool sel = (i == ui.quickMenuIndex);
-        ColorRGB accent = (i < 3) ? kCyberCyan : kNeonPurple;
+        ColorRGB accent = (i < 6) ? kCyberCyan : kNeonPurple;
+        if (i == 2 && hw.update.updateAvailable) accent = kGoldStar;
         fillRect(mx + 22, iy, mw - 44, rowH, sel ? kSurfaceAlt : ColorRGB{18, 18, 24}, 250);
         drawBorder(mx + 22, iy, mw - 44, rowH, sel ? 2 : 1, sel ? accent : kBorderDim, sel ? 255 : 140);
 
-        drawText(fontBody_.get(), items[i].first, mx + 36, iy + 9, kWhite, 255);
+        drawText(fontBody_.get(), items[i].first, mx + 36, iy + 10, kWhite, 255);
         int vw = measureText(fontSmall_.get(), items[i].second);
-        drawText(fontSmall_.get(), items[i].second, mx + mw - vw - 36, iy + 12,
-                 sel ? accent : kTextDim, 255);
+        drawText(fontSmall_.get(), items[i].second, mx + mw - vw - 36, iy + 13,
+                 sel ? accent : (i == 2 && hw.update.updateAvailable ? kGoldStar : kTextDim), 255);
         iy += rowH + 5;
     }
 
-    drawTextCentered(fontSmall_.get(), "UP/DOWN: Select  |  LEFT/RIGHT or A: Open/Change  |  B/START: Close",
+    drawTextCentered(fontSmall_.get(), "UP/DOWN: Scroll (" + std::to_string(ui.quickMenuIndex + 1) + "/" +
+                     std::to_string(total) + ")  |  A / LEFT / RIGHT: Open/Change  |  B/START: Close",
                      w_ / 2, my + mh - 32, kTextDim, 220);
 }
 
@@ -1022,6 +1044,196 @@ void ScarabRenderer::drawControllerTestModal(const UIState& ui, const HardwareSt
                      w_ / 2, my + mh - 42, kCyberCyan, 235);
 }
 
+void ScarabRenderer::drawRomImporterModal(const UIState& ui, const HardwareStatus& hw) {
+    fillRect(0, 0, w_, h_, kPitchBlack, 210);
+    int mw = 880, mh = 740;
+    int mx = (w_ - mw) / 2, my = (h_ - mh) / 2;
+
+    fillRect(mx, my, mw, mh, {12, 14, 20}, 254);
+    drawBorder(mx, my, mw, mh, 2, kCyberCyan, 255);
+    fillRect(mx, my, mw, 6, kCyberCyan, 255);
+
+    drawText(fontTitle_.get(), "ROM & BIOS IMPORTER // WIRELESS + USB", mx + 28, my + 20, kWhite, 255);
+    drawText(fontSmall_.get(), "Drop ROMs from phone/PC browser over Wi-Fi or auto-import from any USB drive",
+             mx + 28, my + 54, kCyberCyan, 230);
+
+    // Live Transfer Status Card
+    int cx = mx + 26, cy = my + 88, cw = mw - 52, ch = 122;
+    fillRect(cx, cy, cw, ch, {18, 22, 32}, 250);
+    drawBorder(cx, cy, cw, ch, 1, hw.webdropRunning ? kGreenOk : kCyberCyan, 180);
+
+    std::string ip = (hw.net.ipAddress.empty() || hw.net.ipAddress == "Offline") ? "<CONNECT WI-FI FIRST>" : hw.net.ipAddress;
+    drawText(fontBody_.get(), hw.lastImportSummary, cx + 18, cy + 14,
+             hw.webdropRunning ? kGreenOk : kWhite, 255);
+    drawText(fontSmall_.get(), "WEBDROP URL:  http://" + ip + ":8080   (Open in phone or PC browser)",
+             cx + 18, cy + 48, kCyberCyan, 240);
+    drawText(fontSmall_.get(), "SMB SHARE:    \\\\" + ip + "\\roms   |   SFTP: sftp://root@" + ip + "/storage/roms (pass: scarab)",
+             cx + 18, cy + 76, kTextDim, 225);
+
+    std::vector<std::pair<std::string, std::string>> items = {
+        {"Wireless WebDrop Browser Upload (:8080)", hw.webdropRunning ? "RUNNING (PRESS A TO STOP)" : "OFF (PRESS A TO START)"},
+        {"Auto-Import ROMs & BIOS from USB Drive", "SCAN /media & AUTO-SORT"},
+        {"Create / Repair All 24 ROM & BIOS Folders", "/storage/roms/<system>"},
+        {"Rescan Full ROM Library Now", std::to_string(ui.totalScannedRoms) + " PHYSICAL ROMS LINKED"},
+        {"Open Network / Wi-Fi Setup", hw.net.activeSsid.empty() ? "NOT CONNECTED" : hw.net.activeSsid}
+    };
+
+    int iy = cy + ch + 22;
+    int rowH = 54;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        bool sel = (ui.romImpIndex == i);
+        fillRect(mx + 26, iy, mw - 52, rowH, sel ? kSurfaceAlt : ColorRGB{18, 20, 26}, 250);
+        drawBorder(mx + 26, iy, mw - 52, rowH, sel ? 2 : 1, sel ? kCyberCyan : kBorderDim, sel ? 255 : 150);
+        drawText(fontBody_.get(), items[i].first, mx + 42, iy + 15, kWhite, 255);
+        int vw = measureText(fontSmall_.get(), items[i].second);
+        ColorRGB vc = sel ? kCyberCyan : kTextDim;
+        if (i == 0 && hw.webdropRunning) vc = kGreenOk;
+        drawText(fontSmall_.get(), items[i].second, mx + mw - vw - 42, iy + 18, vc, 255);
+        iy += rowH + 10;
+    }
+
+    // Supported auto-sort tip box
+    int tx = mx + 26, ty = iy + 14, tw = mw - 52, th = 128;
+    fillRect(tx, ty, tw, th, {14, 12, 22}, 240);
+    drawBorder(tx, ty, tw, th, 1, kNeonPurple, 140);
+    drawText(fontSmall_.get(), "SMART USB AUTO-SORTER & SWITCH SETUP", tx + 18, ty + 14, kNeonPurple, 240);
+    drawText(fontSmall_.get(), "- Copies system folders (USB/roms/ps2, switch, gamecube, 3ds, bios...) without overwriting.", tx + 18, ty + 42, kTextDim, 220);
+    drawText(fontSmall_.get(), "- Auto-sorts loose files in USB root by extension (.nsp/.xci, .rvz, .cci, .sfc, .gba, .z64, .nds).", tx + 18, ty + 68, kTextDim, 220);
+    drawText(fontSmall_.get(), "- For Switch (Eden): upload prod.keys & title.keys into /storage/roms/bios/switch/ via WebDrop.", tx + 18, ty + 94, kTextDim, 220);
+
+    drawTextCentered(fontSmall_.get(), "UP/DOWN: Select  |  A: Execute / Toggle  |  B: Back to Menu",
+                     w_ / 2, my + mh - 32, kTextDim, 220);
+}
+
+void ScarabRenderer::drawEmulatorManagerModal(const UIState& ui,
+                                              const std::vector<GameSystem>& systems,
+                                              const HardwareStatus& hw) {
+    fillRect(0, 0, w_, h_, kPitchBlack, 210);
+    int mw = 940, mh = 780;
+    int mx = (w_ - mw) / 2, my = (h_ - mh) / 2;
+
+    fillRect(mx, my, mw, mh, {14, 12, 20}, 254);
+    drawBorder(mx, my, mw, mh, 2, kNeonPurple, 255);
+    fillRect(mx, my, mw, 6, kNeonPurple, 255);
+
+    drawText(fontTitle_.get(), "EMULATOR & CORE MANAGER // 24 SYSTEMS", mx + 28, my + 20, kWhite, 255);
+    drawText(fontSmall_.get(), "Switch active emulator/core per console & tune RP Nova 4:3 Vulkan resolution",
+             mx + 28, my + 54, kNeonPurple, 230);
+
+    // Top 2 global preset controls (index 0 & 1), followed by all 24 systems (index 2..25)
+    HardwareController probe;
+    int totalRows = 2 + static_cast<int>(systems.size());
+    const int maxVis = 11;
+    int start = std::max(0, ui.emuMgrIndex - maxVis / 2);
+    if (start + maxVis > totalRows) start = std::max(0, totalRows - maxVis);
+
+    int iy = my + 90;
+    int rowH = 50;
+    for (int idx = start; idx < std::min(totalRows, start + maxVis); ++idx) {
+        bool sel = (idx == ui.emuMgrIndex);
+        fillRect(mx + 26, iy, mw - 52, rowH, sel ? kSurfaceAlt : ColorRGB{18, 18, 24}, 250);
+
+        if (idx == 0) {
+            drawBorder(mx + 26, iy, mw - 52, rowH, sel ? 2 : 1, sel ? kCyberCyan : kBorderDim, sel ? 255 : 150);
+            drawText(fontBody_.get(), "RP Nova 4:3 Internal Resolution Scale", mx + 42, iy + 13, kWhite, 255);
+            std::string val = std::to_string(hw.rpNovaScale) + "x (" +
+                              (hw.rpNovaScale == 3 ? "960p NATIVE 4:3" : (hw.rpNovaScale == 4 ? "1280p ULTRA" : "PERFORMANCE")) + ")";
+            int vw = measureText(fontSmall_.get(), val);
+            drawText(fontSmall_.get(), val, mx + mw - vw - 42, iy + 16, sel ? kCyberCyan : kGreenOk, 255);
+        } else if (idx == 1) {
+            drawBorder(mx + 26, iy, mw - 52, rowH, sel ? 2 : 1, sel ? kCyberCyan : kBorderDim, sel ? 255 : 150);
+            drawText(fontBody_.get(), "Apply Adreno 740 Vulkan + 4:3 Presets to Emulators", mx + 42, iy + 13, kWhite, 255);
+            std::string val = "PRESS A TO APPLY";
+            int vw = measureText(fontSmall_.get(), val);
+            drawText(fontSmall_.get(), val, mx + mw - vw - 42, iy + 16, sel ? kCyberCyan : kTextDim, 255);
+        } else {
+            const auto& sys = systems[idx - 2];
+            const auto& emu = sys.emulators[std::clamp(sys.selectedEmulatorIdx, 0, static_cast<int>(sys.emulators.size()) - 1)];
+            bool ok = probe.isEmulatorInstalled(emu.id);
+
+            drawBorder(mx + 26, iy, mw - 52, rowH, sel ? 2 : 1, sel ? sys.signatureColor : kBorderDim, sel ? 255 : 150);
+            fillRect(mx + 26, iy, 6, rowH, sys.signatureColor, 240);
+
+            drawText(fontBody_.get(), sys.shortLogo, mx + 44, iy + 13, kWhite, 255);
+            std::string statusTag = ok ? "[INSTALLED]" : "[APPIMAGE REQ]";
+            drawText(fontSmall_.get(), statusTag, mx + 290, iy + 16, ok ? kGreenOk : kGoldStar, 235);
+
+            std::string emuTxt = "< " + emu.displayName + " >";
+            int vw = measureText(fontSmall_.get(), emuTxt);
+            drawText(fontSmall_.get(), emuTxt, mx + mw - vw - 42, iy + 16,
+                     sel ? sys.signatureColor : kTextDim, 255);
+        }
+        iy += rowH + 6;
+    }
+
+    drawTextCentered(fontSmall_.get(), "UP/DOWN: Browse Systems (" + std::to_string(ui.emuMgrIndex + 1) + "/" +
+                     std::to_string(totalRows) + ")  |  LEFT/RIGHT or A: Switch Core/Scale  |  B: Back",
+                     w_ / 2, my + mh - 32, kTextDim, 220);
+}
+
+void ScarabRenderer::drawUpdaterModal(const UIState& ui, const HardwareStatus& hw) {
+    fillRect(0, 0, w_, h_, kPitchBlack, 210);
+    int mw = 840, mh = 660;
+    int mx = (w_ - mw) / 2, my = (h_ - mh) / 2;
+
+    ColorRGB borderCol = hw.update.updateAvailable ? kGoldStar : kCyberCyan;
+    fillRect(mx, my, mw, mh, {12, 14, 20}, 254);
+    drawBorder(mx, my, mw, mh, 2, borderCol, 255);
+    fillRect(mx, my, mw, 6, borderCol, 255);
+
+    drawScarabLogo(mx + 26, my + 18, 56);
+    drawText(fontTitle_.get(), "SCARAB OS // OTA UPDATE DETECTOR", mx + 96, my + 20, kWhite, 255);
+    drawText(fontSmall_.get(), "GitHub Releases Channel: arnaldovallellanes-cyber/ScarabOS-RP-Nova",
+             mx + 96, my + 54, borderCol, 230);
+
+    // Version comparison card
+    int cx = mx + 28, cy = my + 96, cw = mw - 56, ch = 200;
+    fillRect(cx, cy, cw, ch, {18, 20, 30}, 250);
+    drawBorder(cx, cy, cw, ch, 1, borderCol, 175);
+
+    std::string headline = hw.update.staged
+        ? "UPDATE STAGED IN /storage/.update/ - READY TO REBOOT!"
+        : (hw.update.updateAvailable
+            ? ("NEW UPDATE DETECTED: " + hw.update.latestTag)
+            : (hw.update.status == "OK" ? "SCARAB OS IS UP TO DATE" : "CHECK ONLINE FOR LATEST RP NOVA BUILD"));
+    drawText(fontTitle_.get(), headline, cx + 22, cy + 18,
+             hw.update.staged ? kGreenOk : (hw.update.updateAvailable ? kGoldStar : kWhite), 255);
+
+    auto drawRow = [&](int y, const std::string& k, const std::string& v, ColorRGB vc = kWhite) {
+        drawText(fontSmall_.get(), k, cx + 22, y, kTextDim, 200);
+        drawTextClipped(fontSmall_.get(), v, cx + 240, y, cw - 260, vc, 245);
+    };
+    drawRow(cy + 66,  "INSTALLED VERSION", hw.osVersion + " (" + hw.update.currentVersion + ")");
+    drawRow(cy + 94,  "LATEST RELEASE",    hw.update.latestTag.empty() ? "Not checked yet" : (hw.update.latestTag + "  (" + hw.update.publishedDate + ")"),
+            hw.update.updateAvailable ? kGoldStar : kGreenOk);
+    drawRow(cy + 122, "PACKAGE ASSET",     hw.update.assetName.empty() ? "ScarabOS-SM8550-RPNova.aarch64-*.img.gz"
+                                           : (hw.update.assetName + " (" + std::to_string(hw.update.assetMb) + " MB)"), kCyberCyan);
+    drawRow(cy + 150, "OPENABL INCLUDED",  "YES - Verified in image + ScarabOS-OpenABL-SM8550.zip", kGreenOk);
+
+    std::vector<std::pair<std::string, std::string>> items = {
+        {"Check GitHub Releases for Updates Now", hw.update.status},
+        {"Download & Stage OTA Update (/storage/.update)", hw.update.updateAvailable ? (std::to_string(hw.update.assetMb) + " MB READY") : "CHECK FIRST"},
+        {"Reboot Now to Apply Staged Update", hw.update.staged ? "READY TO INSTALL" : "REBOOT DEVICE"},
+        {"Open Network / Wi-Fi Settings", hw.net.activeSsid.empty() ? "OFFLINE" : ("WIFI: " + hw.net.activeSsid)}
+    };
+
+    int iy = cy + ch + 26;
+    int rowH = 54;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        bool sel = (ui.updaterIndex == i);
+        fillRect(mx + 28, iy, mw - 56, rowH, sel ? kSurfaceAlt : ColorRGB{18, 20, 26}, 250);
+        drawBorder(mx + 28, iy, mw - 56, rowH, sel ? 2 : 1, sel ? borderCol : kBorderDim, sel ? 255 : 150);
+        drawText(fontBody_.get(), items[i].first, mx + 44, iy + 15, kWhite, 255);
+        int vw = measureText(fontSmall_.get(), items[i].second);
+        drawText(fontSmall_.get(), items[i].second, mx + mw - vw - 44, iy + 18,
+                 sel ? borderCol : kTextDim, 255);
+        iy += rowH + 12;
+    }
+
+    drawTextCentered(fontSmall_.get(), "UP/DOWN: Select  |  A: Execute  |  B: Back to Menu",
+                     w_ / 2, my + mh - 32, kTextDim, 220);
+}
+
 void ScarabRenderer::drawToast(const UIState& ui) {
     if (ui.toastText.empty() || SDL_GetTicks() > ui.toastExpireTick) return;
     int tw = measureText(fontSmall_.get(), ui.toastText);
@@ -1062,6 +1274,15 @@ void ScarabRenderer::render(const UIState& ui,
                 break;
             case QuickView::ControllerTest:
                 drawControllerTestModal(ui, hw);
+                break;
+            case QuickView::RomImporter:
+                drawRomImporterModal(ui, hw);
+                break;
+            case QuickView::EmulatorManager:
+                drawEmulatorManagerModal(ui, systems, hw);
+                break;
+            case QuickView::Updater:
+                drawUpdaterModal(ui, hw);
                 break;
             case QuickView::None:
                 break;

@@ -41,10 +41,11 @@ fi
 # Restore ScarabOS RGB Stick Lights (defaults to Scarab Neon Purple #9D4EDD)
 /usr/bin/scarab-hwctl rgb restore 2>/dev/null || true
 
-# Ensure all 24 modern + retro ROM directories exist
-for dir in switch wiiu ps3 ps2 gamecube wii xbox 3ds psvita psp dreamcast saturn n64 nds psx snes gba genesis nes gbc pcengine arcade neogeo ports; do
-  mkdir -p "/storage/roms/${dir}" 2>/dev/null || true
-done
+# Ensure all 24 modern + retro ROM & BIOS directories exist
+/usr/bin/scarab-hwctl roms init-dirs 2>/dev/null || true
+
+# Non-blocking background OTA update check so ScarabOS HUD can alert when a new Release drops
+(sleep 8 && /usr/bin/scarab-hwctl update check > /tmp/scarab-update-cache.txt 2>/dev/null) &
 
 # Do NOT override MESA_LOADER_DRIVER_OVERRIDE (SM8550 mainline uses freedreno/msm)
 unset MESA_LOADER_DRIVER_OVERRIDE

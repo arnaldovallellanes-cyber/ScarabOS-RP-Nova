@@ -23,7 +23,8 @@ makeinstall_target() {
 
   cp -a ${PKG_DIR}/sources/scarab-hwctl ${INSTALL}/usr/bin/scarab-hwctl
   cp -a ${PKG_DIR}/sources/start_scarab.sh ${INSTALL}/usr/bin/start_scarab.sh
-  chmod 0755 ${INSTALL}/usr/bin/scarab-hwctl ${INSTALL}/usr/bin/start_scarab.sh
+  cp -a ${PKG_DIR}/sources/scarab-webdrop.py ${INSTALL}/usr/bin/scarab-webdrop.py
+  chmod 0755 ${INSTALL}/usr/bin/scarab-hwctl ${INSTALL}/usr/bin/start_scarab.sh ${INSTALL}/usr/bin/scarab-webdrop.py
 
   mkdir -p ${INSTALL}/usr/config/modules ${INSTALL}/usr/share/scarab
   cp -a ${PKG_DIR}/sources/"Switch to Scarab UI.sh" ${INSTALL}/usr/config/modules/

@@ -63,6 +63,7 @@ jobs:
         if: ${{ inputs.build_mode == 'quick-image' }}
         env:
           WORK_DIR: ${{ runner.temp }}/scarab-work
+          SCARAB_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           chmod +x tools/build-scarab-image.sh
           ./tools/build-scarab-image.sh

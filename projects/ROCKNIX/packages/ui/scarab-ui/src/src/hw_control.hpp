@@ -28,6 +28,20 @@ public:
     std::string applyRgb(HardwareStatus& status);
     std::string applyRgbPreset(HardwareStatus& status, int presetIdx);
 
+    // Easy ROM Importer & WebDrop
+    std::string toggleWebDrop(HardwareStatus& status, bool enable);
+    std::string importRomsFromUsb(HardwareStatus& status);
+    std::string initRomDirectories();
+
+    // Emulator Manager & RP Nova 4:3 Presets
+    std::string setRpNovaScale(HardwareStatus& status, int scale);
+    std::string applyRpNovaPresets(HardwareStatus& status);
+    bool isEmulatorInstalled(const std::string& emuId) const;
+
+    // OTA Update Detection & Staging
+    std::string checkForUpdates(HardwareStatus& status);
+    std::string downloadOtaUpdate(HardwareStatus& status);
+
     std::string triggerSleep();
     std::string triggerReboot();
     std::string triggerShutdown();
