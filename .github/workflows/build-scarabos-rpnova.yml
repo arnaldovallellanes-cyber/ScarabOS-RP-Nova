@@ -4,15 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "Build mode: quick-image (repack SM8550 base + Scarab UI + Dec 2026 emulators) or full (Buildroot)"
+        description: "Build mode: quick-image, full (Buildroot), or openabl-only (package/upload OpenABL SM8550 zip)"
         required: true
         default: "quick-image"
         type: choice
         options:
           - quick-image
           - full
+          - openabl-only
       release_tag:
-        description: "Optional GitHub Release tag to publish the .img.gz directly (e.g. v20261221-rpnova)"
+        description: "GitHub Release tag to publish image + OpenABL SM8550 assets (e.g. v20261221-rpnova)"
         required: false
         default: "v20261221-rpnova"
         type: string
@@ -29,6 +30,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Maximize runner disk space
+        if: ${{ inputs.build_mode != 'openabl-only' }}
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h
@@ -37,10 +39,38 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            g++-aarch64-linux-gnu libsdl2-dev squashfs-tools mtools parted gdisk zstd curl
+            g++-aarch64-linux-gnu libsdl2-dev squashfs-tools mtools parted gdisk zstd curl zip
+
+      - name: Package OpenABL SM8550 standalone zip only
+        if: ${{ inputs.build_mode == 'openabl-only' }}
+        env:
+          WORK_DIR: ${{ runner.temp }}/scarab-work
+        run: |
+          mkdir -p "${WORK_DIR}/base" "${WORK_DIR}/extract/openabl-pkg/openabl" dist
+          curl -fL "https://github.com/ROCKNIX/distribution/releases/download/20261202/ROCKNIX-SM8550.aarch64-20261202.img.gz" \
+            -o "${WORK_DIR}/base/base.img.gz"
+          gzip -dc "${WORK_DIR}/base/base.img.gz" > "${WORK_DIR}/extract/base.img"
+          PART1_OFFSET=16777216
+          for f in abl_signed-SM8550.elf backup_abl.sh flash_abl.sh restore_backup_abl.sh; do
+            mcopy -o -i "${WORK_DIR}/extract/base.img@@${PART1_OFFSET}" "::openabl/${f}" "${WORK_DIR}/extract/openabl-pkg/openabl/"
+          done
+          cat > "${WORK_DIR}/extract/openabl-pkg/openabl/README-OPENABL.txt" <<'EOF'
+          ScarabOS OpenABL Bootloader Package for Retroid Pocket Nova (SM8550 / QCS8550)
+          =============================================================================
+          OpenABL is ALREADY bundled inside /openabl/ on the ScarabOS microSD image.
+          This standalone archive is included in every ScarabOS Release for convenience.
+
+          1. Copy the 'openabl' folder to /sdcard/openabl on your Retroid Pocket Nova (Android).
+          2. Run backup_abl.sh as root FIRST and back up abl_a.img + abl_b.img to your PC.
+          3. Run flash_abl.sh as root to install abl_signed-SM8550.elf into abl_a and abl_b.
+          4. Insert your flashed ScarabOS microSD, boot via OpenABL, and pick Retroid Pocket Nova.
+          EOF
+          (cd "${WORK_DIR}/extract/openabl-pkg" && zip -q -r "${GITHUB_WORKSPACE}/dist/ScarabOS-OpenABL-SM8550.zip" openabl)
+          (cd dist && sha256sum ScarabOS-OpenABL-SM8550.zip > ScarabOS-OpenABL-SM8550.zip.sha256)
+          ls -lh dist/
 
       - name: Build ScarabOS Quick Image (SM8550 / RP Nova)
-        if: ${{ inputs.build_mode != 'full' }}
+        if: ${{ inputs.build_mode == 'quick-image' }}
         env:
           WORK_DIR: ${{ runner.temp }}/scarab-work
         run: |
@@ -54,27 +84,49 @@ jobs:
             gcc make git unzip wget xz-utils bc gperf zip libxml-parser-perl \
             xsltproc xfonts-utils default-jre-headless python3-dev texinfo
           DEVICE=SM8550 ARCH=aarch64 DISTRO=ROCKNIX make image
+          # Extract OpenABL SM8550 from the built full image so every Release includes it standalone too
+          mkdir -p dist "${RUNNER_TEMP}/openabl-pkg/openabl"
+          FULL_IMG_GZ=$(ls target/ScarabOS-SM8550*.img.gz 2>/dev/null | head -n1 || true)
+          if [ -n "${FULL_IMG_GZ}" ]; then
+            gzip -dc "${FULL_IMG_GZ}" > "${RUNNER_TEMP}/full.img"
+            PART1_OFFSET=$(parted -s "${RUNNER_TEMP}/full.img" unit B print | awk '$1=="1"{gsub("B","",$2); print $2}')
+            for f in abl_signed-SM8550.elf backup_abl.sh flash_abl.sh restore_backup_abl.sh; do
+              mcopy -o -i "${RUNNER_TEMP}/full.img@@${PART1_OFFSET}" "::openabl/${f}" "${RUNNER_TEMP}/openabl-pkg/openabl/" || true
+            done
+            (cd "${RUNNER_TEMP}/openabl-pkg" && zip -q -r "${GITHUB_WORKSPACE}/dist/ScarabOS-OpenABL-SM8550.zip" openabl)
+            (cd dist && sha256sum ScarabOS-OpenABL-SM8550.zip > ScarabOS-OpenABL-SM8550.zip.sha256)
+          fi
 
-      - name: Publish Image to GitHub Release
+      - name: Publish Image and OpenABL to GitHub Release
         if: ${{ inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          FILES=$(ls dist/ScarabOS-SM8550-RPNova*.img.gz* target/ScarabOS-SM8550*.img.gz* 2>/dev/null || true)
+          FILES=$(ls dist/ScarabOS-SM8550-RPNova*.img.gz* dist/ScarabOS-OpenABL-SM8550.zip* target/ScarabOS-SM8550*.img.gz* 2>/dev/null || true)
           if [ -z "$FILES" ]; then
-            echo "No image files found to upload!"
+            echo "No release files found to upload!"
             exit 1
           fi
           if ! gh release view "${{ inputs.release_tag }}" >/dev/null 2>&1; then
-            gh release create "${{ inputs.release_tag }}" --title "ScarabOS RP Nova (${{ inputs.release_tag }})" --notes "Automated ScarabOS SM8550 Retroid Pocket Nova image build."
+            gh release create "${{ inputs.release_tag }}" \
+              --title "ScarabOS RP Nova (${{ inputs.release_tag }})" \
+              --notes "## ScarabOS for Retroid Pocket Nova (SM8550)
+
+Includes **OpenABL SM8550** both inside the microSD image (\`/openabl/\`) and as a standalone \`ScarabOS-OpenABL-SM8550.zip\` asset.
+
+### OpenABL Bootloader (SM8550 / Retroid Pocket Nova)
+- Already bundled in \`/openabl/\` (\`abl_signed-SM8550.elf\`, \`backup_abl.sh\`, \`flash_abl.sh\`, \`restore_backup_abl.sh\`) and attached as \`ScarabOS-OpenABL-SM8550.zip\`.
+- If OpenABL is already installed on your RP Nova, just flash the \`.img.gz\` to microSD and boot.
+- If on stock Retroid ABL: copy \`openabl/\` to \`/sdcard/openabl\`, run \`backup_abl.sh\` first (save \`abl_a.img\`/\`abl_b.img\` to PC), then run \`flash_abl.sh\`."
           fi
           gh release upload "${{ inputs.release_tag }}" $FILES --clobber
 
-      - name: Upload ScarabOS RP Nova Image Artifact
+      - name: Upload ScarabOS RP Nova Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ScarabOS-SM8550-RPNova
           path: |
-            dist/ScarabOS-SM8550-RPNova-*.img.gz*
+            dist/ScarabOS-SM8550-RPNova*.img.gz*
+            dist/ScarabOS-OpenABL-SM8550.zip*
             target/ScarabOS-SM8550*.img.gz*
           if-no-files-found: warn
