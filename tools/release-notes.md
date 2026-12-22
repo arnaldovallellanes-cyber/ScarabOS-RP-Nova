@@ -23,8 +23,15 @@ Bootable microSD Linux gaming image built natively for the **Retroid Pocket Nova
 - **Controller Validator & Haptic Rumble Test**: Real-time circular Hall-effect stick radar scopes with circularity trail, L2/R2 analog bars, all 17 buttons (including M1/M2), and dual-motor rumble test (`L1+R1`).
 - **Modern ARM64 Emulators**: ARMSX2 v3.0.4+ (PS2), Eden (Switch), DuckStation Preview ARM64 (PS1), Gopher64 v1.2.6 (N64), Dolphin (GC/Wii), Azahar 2128 (3DS), PPSSPP v2.0.1+ (PSP), Cemu (Wii U), RPCS3 (PS3), Xemu (Xbox), Vita3K-Plus (Vita), Flycast (DC), YabaSanshiro (Saturn), melonDS (NDS), RetroArch + cores, and PortMaster.
 
-### Flashing to microSD
-1. Download `ScarabOS-SM8550-RPNova.aarch64-*.img.gz` (and `ScarabOS-OpenABL-SM8550.zip` if you have not installed OpenABL yet).
-2. Flash the `.img.gz` directly to microSD (U3 / A2 recommended) with **balenaEtcher** or **Raspberry Pi Imager**.
-3. Boot via **OpenABL** → select **ScarabOS (RP Nova)** → ScarabOS expands storage and boots straight into **Scarab UI @ 120 Hz**.
-4. Press **`START` / `M1`** → **Import ROMs & BIOS** to enable **WebDrop (`:8080`)** or auto-import from USB!
+### Release Assets Retention (Last 3 Versions + OpenABL)
+- This Release's **Assets** always include the **last 3 versions** (`ScarabOS-SM8550-RPNova.aarch64-<tag>.img.gz` + `.sha256`) for easy rollback, plus **`ScarabOS-OpenABL-SM8550.zip`** + `.sha256`.
+
+### How to Update vs Clean Re-Image (Cómo Actualizar vs Re-image)
+- **Already running ScarabOS or ROCKNIX SM8550 on microSD? → UPDATE IN-PLACE (NO data loss, keeps all ROMs, BIOS, saves & Wi-Fi):**
+  1. **From ScarabOS v20261222+ (OTA):** Press `START / M1` → **ScarabOS OTA Updates** → **Download & Stage OTA Update** → **Reboot**.
+  2. **From v20261221 / v20261221.2 / ROCKNIX (Manual In-Place Update):** Copy `ScarabOS-SM8550-RPNova.aarch64-*.img.gz` into `/storage/.update/` (via SMB `\\<RP-NOVA-IP>\Update` or SFTP `sftp://root@<IP>/storage/.update`, password `scarab` or `rocknix`), then reboot. ScarabOS automatically updates `SYSTEM` on boot without touching `/storage/roms`!
+- **First time installing or starting fresh? → CLEAN RE-IMAGE:**
+  1. Download the newest `ScarabOS-SM8550-RPNova.aarch64-*.img.gz` (and `ScarabOS-OpenABL-SM8550.zip` **only** if your RP Nova still has stock Retroid ABL — you never need to flash OpenABL twice).
+  2. Flash the `.img.gz` to microSD (U3 / A2 recommended) using **balenaEtcher** or **Raspberry Pi Imager**.
+  3. Boot via **OpenABL** → select **ScarabOS (RP Nova)** → ScarabOS expands storage and boots straight into **Scarab UI @ 120 Hz**.
+  4. Press **`START` / `M1`** → **Import ROMs & BIOS** to enable **WebDrop (`:8080`)** or auto-import from USB!
