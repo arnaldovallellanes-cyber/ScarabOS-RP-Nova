@@ -509,13 +509,19 @@ tag = d.get("tag_name", "").strip()
 name = d.get("name", tag).strip()
 pub = d.get("published_at", "")[:10]
 img_url, img_name, img_mb = "", "", 0
-for a in d.get("assets", []):
-    n = a.get("name", "")
-    if n.endswith(".img.gz"):
-        img_url = a.get("browser_download_url", "")
-        img_name = n
-        img_mb = int(a.get("size", 0) / (1024 * 1024))
+img_assets = [a for a in d.get("assets", []) if a.get("name", "").endswith(".img.gz")]
+chosen = None
+for a in img_assets:
+    if tag and tag in a.get("name", ""):
+        chosen = a
         break
+if not chosen and img_assets:
+    # Fallback: sort by updated_at/name descending so newest version wins
+    chosen = sorted(img_assets, key=lambda x: (x.get("updated_at", ""), x.get("name", "")), reverse=True)[0]
+if chosen:
+    img_url = chosen.get("browser_download_url", "")
+    img_name = chosen.get("name", "")
+    img_mb = int(chosen.get("size", 0) / (1024 * 1024))
 # Compare exact tag if cur starts with 'v', else check if cur matches the date portion of tag
 if cur.startswith("v"):
     avail = "1" if (tag and tag != cur) else "0"

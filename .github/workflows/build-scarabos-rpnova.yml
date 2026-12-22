@@ -88,22 +88,58 @@ jobs:
             (cd dist && sha256sum ScarabOS-OpenABL-SM8550.zip > ScarabOS-OpenABL-SM8550.zip.sha256)
           fi
 
-      - name: Publish Image and OpenABL to GitHub Release
+      - name: Publish Image, Last 3 Versions, and OpenABL to GitHub Release
         if: ${{ inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUR_TAG: ${{ inputs.release_tag }}
         run: |
+          set -euo pipefail
           FILES=$(ls dist/ScarabOS-SM8550-RPNova*.img.gz* dist/ScarabOS-OpenABL-SM8550.zip* target/ScarabOS-SM8550*.img.gz* 2>/dev/null || true)
           if [ -z "$FILES" ]; then
             echo "No release files found to upload!"
             exit 1
           fi
-          if ! gh release view "${{ inputs.release_tag }}" >/dev/null 2>&1; then
-            gh release create "${{ inputs.release_tag }}" \
-              --title "ScarabOS RP Nova (${{ inputs.release_tag }})" \
+          if ! gh release view "${CUR_TAG}" >/dev/null 2>&1; then
+            gh release create "${CUR_TAG}" \
+              --title "ScarabOS RP Nova (${CUR_TAG})" \
+              --notes-file tools/release-notes.md
+          else
+            gh release edit "${CUR_TAG}" \
+              --title "ScarabOS RP Nova (${CUR_TAG})" \
               --notes-file tools/release-notes.md
           fi
-          gh release upload "${{ inputs.release_tag }}" $FILES --clobber
+          gh release upload "${CUR_TAG}" $FILES --clobber
+
+          # Keep the last 3 versions directly accessible in the latest Release's Assets
+          PREV_TAGS=$(gh release list --limit 20 --json tagName --jq '.[].tagName' | grep -vxF "${CUR_TAG}" | head -n 2 || true)
+          PREV_STAGE="${RUNNER_TEMP}/prev-releases"
+          mkdir -p "${PREV_STAGE}"
+          for PTAG in ${PREV_TAGS}; do
+            echo "=== Mirroring previous version ${PTAG} into ${CUR_TAG} Release Assets ==="
+            ASSET_INFO=$(gh release view "${PTAG}" --json assets --jq "
+              (.assets | map(select(.name | endswith(\".img.gz\") and contains(\"${PTAG}\"))) | .[0])
+              // (.assets | map(select(.name | endswith(\".img.gz\"))) | sort_by(.updatedAt, .name) | reverse | .[0])
+              | \"\(.name)|\(.url)\"
+            " || true)
+            PNAME="${ASSET_INFO%%|*}"
+            PURL="${ASSET_INFO#*|}"
+            if [ -n "${PURL}" ] && [ "${PURL}" != "null" ] && [ "${PURL}" != "${PNAME}" ]; then
+              NORM_NAME="ScarabOS-SM8550-RPNova.aarch64-${PTAG}.img.gz"
+              rm -f "${PREV_STAGE}/${NORM_NAME}" "${PREV_STAGE}/${NORM_NAME}.sha256"
+              curl -fsSL -H "Authorization: token ${GH_TOKEN}" "${PURL}" -o "${PREV_STAGE}/${NORM_NAME}"
+              (cd "${PREV_STAGE}" && sha256sum "${NORM_NAME}" > "${NORM_NAME}.sha256")
+              gh release upload "${CUR_TAG}" "${PREV_STAGE}/${NORM_NAME}" "${PREV_STAGE}/${NORM_NAME}.sha256" --clobber
+              rm -f "${PREV_STAGE}/${NORM_NAME}" "${PREV_STAGE}/${NORM_NAME}.sha256"
+            fi
+          done
+
+          # Automatically keep only the 3 most recent GitHub Releases
+          OLD_TAGS=$(gh release list --limit 30 --json tagName --jq '.[].tagName' | tail -n +4 || true)
+          for OTAG in ${OLD_TAGS}; do
+            echo "=== Pruning release older than last 3: ${OTAG} ==="
+            gh release delete "${OTAG}" --yes || true
+          done
 
       - name: Upload ScarabOS RP Nova Artifacts
         uses: actions/upload-artifact@v4
