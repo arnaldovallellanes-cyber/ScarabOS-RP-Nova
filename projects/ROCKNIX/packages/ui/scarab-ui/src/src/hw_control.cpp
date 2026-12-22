@@ -188,13 +188,18 @@ void HardwareController::pollNetwork(HardwareStatus& status) {
 
 bool HardwareController::runHwCtl(const std::string& args) const {
     if (!fs::exists("/usr/bin/scarab-hwctl")) return false;
-    std::string cmd = "/usr/bin/scarab-hwctl " + args + " >/dev/null 2>&1";
+    int sec = (args.rfind("net connect", 0) == 0) ? 20 : 5;
+    std::string cmd = "timeout " + std::to_string(sec) + " /usr/bin/scarab-hwctl " + args + " </dev/null >/dev/null 2>&1";
     return std::system(cmd.c_str()) == 0;
 }
 
 std::string HardwareController::runHwCtlOutput(const std::string& args) const {
     if (!fs::exists("/usr/bin/scarab-hwctl")) return "";
-    std::string cmd = "/usr/bin/scarab-hwctl " + args + " 2>/dev/null";
+    int sec = 4;
+    if (args.rfind("update download", 0) == 0) sec = 900;
+    else if (args.rfind("roms import-usb", 0) == 0) sec = 180;
+    else if (args.rfind("update check", 0) == 0 || args.rfind("net scan", 0) == 0) sec = 12;
+    std::string cmd = "timeout " + std::to_string(sec) + " /usr/bin/scarab-hwctl " + args + " </dev/null 2>/dev/null";
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) return "";
     std::string result;

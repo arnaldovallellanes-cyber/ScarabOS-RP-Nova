@@ -88,11 +88,17 @@ if [ -f "${REPO_ROOT}/projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scara
     "${SQFS_ROOT}/usr/share/scarab/scarab-splash.png"
   # Ensure Sway boots with ScarabOS AMOLED splash background instead of ROCKNIX
   if [ -f "${SQFS_ROOT}/usr/lib/autostart/common/111-sway-init" ]; then
+    sed -i 's|swaybg_command -|swaybg_command /usr/bin/swaybg|g' "${SQFS_ROOT}/usr/lib/autostart/common/111-sway-init"
     if ! grep -q "scarab-splash.png" "${SQFS_ROOT}/usr/lib/autostart/common/111-sway-init"; then
       printf '\necho "output * bg /usr/share/scarab/scarab-splash.png fill #000000" >> $SWAY_HOME/config\n' \
         >> "${SQFS_ROOT}/usr/lib/autostart/common/111-sway-init"
     fi
   fi
+fi
+# Default SM8550 boot LED script to Scarab Neon Purple instead of green battery mode
+if [ -f "${SQFS_ROOT}/usr/lib/autostart/quirks/platforms/SM8550/500-enable-led" ]; then
+  sed -i 's|LED_STATE="battery"|LED_STATE="rgb"|g; s|set_setting "led.color" "battery"|set_setting "led.color" "rgb"|g' \
+    "${SQFS_ROOT}/usr/lib/autostart/quirks/platforms/SM8550/500-enable-led"
 fi
 # Ensure emustation.service ALSO routes through start_es.sh -> start_scarab.sh
 if [ -f "${SQFS_ROOT}/usr/lib/systemd/system/emustation.service" ]; then
