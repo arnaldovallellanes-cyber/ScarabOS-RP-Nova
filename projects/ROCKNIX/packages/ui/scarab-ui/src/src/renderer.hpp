@@ -16,8 +16,21 @@ struct UIState {
     int focusedGame = 0;
     float gameScrollOffset = 0.0f;
     SortOrder sortOrder = SortOrder::AlphabeticalAsc;
-    bool quickMenuOpen = false;
+
+    QuickView quickView = QuickView::None;
     int quickMenuIndex = 0;
+    int netMenuIndex = 0;
+    int rgbMenuIndex = 0;
+
+    // On-screen gamepad keyboard for Wi-Fi password entry
+    std::string wifiTargetSsid;
+    std::string wifiPasswordBuf;
+    int kbRow = 0;
+    int kbCol = 0;
+    bool kbShift = false;
+
+    ControllerLiveState ctrlLive;
+
     std::string toastText;
     uint32_t toastExpireTick = 0;
     int totalScannedRoms = 0;
@@ -48,6 +61,7 @@ private:
     std::unique_ptr<FontAtlas> fontBody_;
     std::unique_ptr<FontAtlas> fontTitle_;
     std::unique_ptr<FontAtlas> fontHero_;
+    SDL_Texture* logoTex_ = nullptr;
     std::map<std::string, SDL_Texture*> imageCache_;
 
     void setColor(ColorRGB c, uint8_t alphaOverride = 255);
@@ -76,9 +90,11 @@ private:
                             const GameSystem& sys,
                             const std::vector<RomEntry>& games,
                             const HardwareStatus& hw);
-    void drawQuickMenu(const UIState& ui,
-                       const GameSystem& sys,
-                       const HardwareStatus& hw);
+    void drawQuickMenu(const UIState& ui, const GameSystem& sys, const HardwareStatus& hw);
+    void drawNetworkModal(const UIState& ui, const HardwareStatus& hw);
+    void drawWifiKeyboardModal(const UIState& ui);
+    void drawRgbLightsModal(const UIState& ui, const HardwareStatus& hw);
+    void drawControllerTestModal(const UIState& ui, const HardwareStatus& hw);
     void drawFooterHint(int& x, int y, const std::string& key, const std::string& label, ColorRGB accent);
     void drawToast(const UIState& ui);
 };

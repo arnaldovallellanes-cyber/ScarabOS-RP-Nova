@@ -1,6 +1,7 @@
 #include "hw_control.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -17,7 +18,6 @@ std::string readFileFirstLine(const std::string& path) {
     if (!in.is_open()) return "";
     std::string line;
     std::getline(in, line);
-    // Strip null bytes from device-tree strings
     line.erase(std::remove(line.begin(), line.end(), '\0'), line.end());
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r' || line.back() == ' ')) {
         line.pop_back();
@@ -25,16 +25,40 @@ std::string readFileFirstLine(const std::string& path) {
     return line;
 }
 
+std::string shellQuote(const std::string& s) {
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    out += "'";
+    return out;
+}
+
+struct RgbPresetDef {
+    const char* name;
+    int r, g, b;
+    int lr, lg, lb;
+    bool dual;
+};
+
+constexpr RgbPresetDef kRgbPresets[] = {
+    {"SCARAB NEON PURPLE", 157,  78, 221, 157,  78, 221, false},
+    {"CYBER CYAN",           0, 229, 255,   0, 229, 255, false},
+    {"DUAL AMOLITH (P/C)",   0, 229, 255, 157,  78, 221, true},
+    {"PLAYSTATION BLUE",    36, 114, 255,  36, 114, 255, false},
+    {"CRIMSON NOVA",       230,  20,  45, 230,  20,  45, false},
+    {"EMERALD MATRIX",      44, 215, 112,  44, 215, 112, false},
+    {"SOLAR GOLD",         255, 183,   3, 255, 183,   3, false},
+    {"ICE WHITE",          240, 244, 255, 240, 244, 255, false},
+};
+
 } // namespace
 
 void HardwareController::poll(HardwareStatus& status) {
-    // 1. Device model from DT
     std::string dtModel = readFileFirstLine("/proc/device-tree/model");
-    if (!dtModel.empty()) {
-        status.deviceModel = dtModel;
-    }
+    if (!dtModel.empty()) status.deviceModel = dtModel;
 
-    // 2. OS Version
     std::ifstream osr("/etc/os-release");
     if (osr.is_open()) {
         std::string line;
@@ -50,7 +74,6 @@ void HardwareController::poll(HardwareStatus& status) {
         }
     }
 
-    // 3. Battery
     const char* batPaths[] = {
         "/sys/class/power_supply/battery",
         "/sys/class/power_supply/BAT0",
@@ -66,10 +89,8 @@ void HardwareController::poll(HardwareStatus& status) {
         }
     }
 
-    // 4. Thermal
     for (int z = 0; z < 16; ++z) {
-        std::string p = "/sys/class/thermal/thermal_zone" + std::to_string(z) + "/temp";
-        std::string t = readFileFirstLine(p);
+        std::string t = readFileFirstLine("/sys/class/thermal/thermal_zone" + std::to_string(z) + "/temp");
         if (!t.empty()) {
             try {
                 int val = std::stoi(t);
@@ -82,7 +103,6 @@ void HardwareController::poll(HardwareStatus& status) {
         }
     }
 
-    // 5. Brightness
     if (fs::exists("/sys/class/backlight")) {
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator("/sys/class/backlight", ec)) {
@@ -98,14 +118,52 @@ void HardwareController::poll(HardwareStatus& status) {
             }
         }
     }
+
+    pollNetwork(status);
+}
+
+void HardwareController::pollNetwork(HardwareStatus& status) {
+    std::string out = runHwCtlOutput("net status");
+    if (out.empty()) return;
+
+    std::istringstream iss(out);
+    std::string line;
+    while (std::getline(iss, line)) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq);
+        std::string v = line.substr(eq + 1);
+        while (!v.empty() && (v.back() == '\r' || v.back() == '\n')) v.pop_back();
+
+        if (k == "AIRPLANE") status.net.airplaneMode = (v == "1");
+        else if (k == "WIFI") status.net.wifiEnabled = (v == "1");
+        else if (k == "BT") status.net.bluetoothEnabled = (v == "1");
+        else if (k == "SSID") status.net.activeSsid = v;
+        else if (k == "IP") status.net.ipAddress = v.empty() ? "Offline" : v;
+        else if (k == "SIGNAL") {
+            try { status.net.signalPercent = std::clamp(std::stoi(v), 0, 100); } catch (...) {}
+        }
+    }
 }
 
 bool HardwareController::runHwCtl(const std::string& args) const {
-    if (!fs::exists("/usr/bin/scarab-hwctl")) {
-        return false;
-    }
+    if (!fs::exists("/usr/bin/scarab-hwctl")) return false;
     std::string cmd = "/usr/bin/scarab-hwctl " + args + " >/dev/null 2>&1";
     return std::system(cmd.c_str()) == 0;
+}
+
+std::string HardwareController::runHwCtlOutput(const std::string& args) const {
+    if (!fs::exists("/usr/bin/scarab-hwctl")) return "";
+    std::string cmd = "/usr/bin/scarab-hwctl " + args + " 2>/dev/null";
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) return "";
+    std::string result;
+    char buf[256];
+    while (fgets(buf, sizeof(buf), pipe) != nullptr) {
+        result += buf;
+    }
+    pclose(pipe);
+    return result;
 }
 
 std::string HardwareController::setPowerProfile(HardwareStatus& status, PowerProfile profile) {
@@ -152,6 +210,141 @@ std::string HardwareController::adjustVolume(HardwareStatus& status, int deltaPe
     return "Volume: " + std::to_string(status.volumePercent) + "%";
 }
 
+std::string HardwareController::setAirplaneMode(HardwareStatus& status, bool enable) {
+    status.net.airplaneMode = enable;
+    if (enable) {
+        status.net.wifiEnabled = false;
+        status.net.bluetoothEnabled = false;
+        status.net.activeSsid.clear();
+        status.net.ipAddress = "Airplane Mode";
+    } else {
+        status.net.wifiEnabled = true;
+    }
+    runHwCtl(std::string("net airplane ") + (enable ? "on" : "off"));
+    pollNetwork(status);
+    return enable ? "Airplane Mode ON (All Radios Blocked)" : "Airplane Mode OFF (Radios Restored)";
+}
+
+std::string HardwareController::setWifiEnabled(HardwareStatus& status, bool enable) {
+    status.net.wifiEnabled = enable;
+    if (enable) status.net.airplaneMode = false;
+    else {
+        status.net.activeSsid.clear();
+        status.net.ipAddress = "Wi-Fi Off";
+    }
+    runHwCtl(std::string("net wifi ") + (enable ? "on" : "off"));
+    pollNetwork(status);
+    return enable ? "Wi-Fi Radio ON" : "Wi-Fi Radio OFF";
+}
+
+std::string HardwareController::setBluetoothEnabled(HardwareStatus& status, bool enable) {
+    status.net.bluetoothEnabled = enable;
+    if (enable) status.net.airplaneMode = false;
+    runHwCtl(std::string("net bt ") + (enable ? "on" : "off"));
+    pollNetwork(status);
+    return enable ? "Bluetooth ON" : "Bluetooth OFF";
+}
+
+std::string HardwareController::scanWifiNetworks(HardwareStatus& status) {
+    if (status.net.airplaneMode || !status.net.wifiEnabled) {
+        return "Enable Wi-Fi (disable Airplane Mode) before scanning";
+    }
+    status.net.networks.clear();
+    std::string out = runHwCtlOutput("net scan");
+    if (out.empty()) {
+        // Desktop preview fallback when running outside RP Nova hardware
+        if (!fs::exists("/usr/bin/scarab-hwctl")) {
+            status.net.networks = {
+                {"Scarab_5GHz", 92, "WPA2", false},
+                {"Retroid_WiFi7", 78, "WPA3", false},
+                {"Guest_Open", 54, "", false}
+            };
+            return "Preview Mode: 3 demo Wi-Fi networks listed";
+        }
+        return "No Wi-Fi networks found (check antenna/radio)";
+    }
+
+    std::istringstream iss(out);
+    std::string line;
+    while (std::getline(iss, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (line.empty()) continue;
+        // Format: INUSE|SIGNAL|SECURITY|SSID
+        auto p1 = line.find('|');
+        auto p2 = (p1 == std::string::npos) ? std::string::npos : line.find('|', p1 + 1);
+        auto p3 = (p2 == std::string::npos) ? std::string::npos : line.find('|', p2 + 1);
+        if (p3 == std::string::npos) continue;
+
+        WifiNetwork w;
+        w.connected = (line.substr(0, p1) == "*");
+        try { w.signal = std::clamp(std::stoi(line.substr(p1 + 1, p2 - p1 - 1)), 0, 100); } catch (...) {}
+        w.security = line.substr(p2 + 1, p3 - p2 - 1);
+        w.ssid = line.substr(p3 + 1);
+        if (!w.ssid.empty()) status.net.networks.push_back(std::move(w));
+    }
+    return "Found " + std::to_string(status.net.networks.size()) + " Wi-Fi networks";
+}
+
+std::string HardwareController::connectWifi(HardwareStatus& status, const std::string& ssid, const std::string& password) {
+    if (ssid.empty()) return "Invalid Wi-Fi SSID";
+    std::string args = "net connect " + shellQuote(ssid);
+    if (!password.empty()) args += " " + shellQuote(password);
+    bool ok = runHwCtl(args);
+    pollNetwork(status);
+    if (ok || !fs::exists("/usr/bin/scarab-hwctl")) {
+        status.net.activeSsid = ssid;
+        if (!fs::exists("/usr/bin/scarab-hwctl")) status.net.ipAddress = "192.168.1.42";
+        return "Connected to " + ssid;
+    }
+    return "Failed to connect to " + ssid + " (check password)";
+}
+
+std::string HardwareController::disconnectWifi(HardwareStatus& status) {
+    runHwCtl("net disconnect");
+    status.net.activeSsid.clear();
+    status.net.ipAddress = "Offline";
+    pollNetwork(status);
+    return "Wi-Fi Disconnected";
+}
+
+std::string HardwareController::applyRgb(HardwareStatus& status) {
+    const auto& rgb = status.rgb;
+    const char* modeArg = "static";
+    switch (rgb.mode) {
+        case RgbMode::Static: modeArg = "static"; break;
+        case RgbMode::Breathing: modeArg = "breathing"; break;
+        case RgbMode::Rainbow: modeArg = "rainbow"; break;
+        case RgbMode::Battery: modeArg = "battery"; break;
+        case RgbMode::Off: modeArg = "off"; break;
+    }
+    int lr = rgb.dualTone ? rgb.lr : rgb.r;
+    int lg = rgb.dualTone ? rgb.lg : rgb.g;
+    int lb = rgb.dualTone ? rgb.lb : rgb.b;
+    std::ostringstream oss;
+    oss << "rgb " << modeArg << " " << rgb.brightness << " "
+        << rgb.r << " " << rgb.g << " " << rgb.b << " "
+        << lr << " " << lg << " " << lb;
+    runHwCtl(oss.str());
+    return std::string("RP Nova RGB: ") + rgbModeName(rgb.mode) + " (" + std::to_string((rgb.brightness * 100) / 255) + "%)";
+}
+
+std::string HardwareController::applyRgbPreset(HardwareStatus& status, int presetIdx) {
+    int count = rgbPresetCount();
+    int idx = ((presetIdx % count) + count) % count;
+    const auto& p = kRgbPresets[idx];
+    status.rgb.presetIndex = idx;
+    status.rgb.r = p.r;
+    status.rgb.g = p.g;
+    status.rgb.b = p.b;
+    status.rgb.lr = p.lr;
+    status.rgb.lg = p.lg;
+    status.rgb.lb = p.lb;
+    status.rgb.dualTone = p.dual;
+    if (status.rgb.mode == RgbMode::Off) status.rgb.mode = RgbMode::Static;
+    applyRgb(status);
+    return std::string("RGB Preset: ") + p.name;
+}
+
 std::string HardwareController::triggerSleep() {
     runHwCtl("sleep");
     return "Entering SM8550 Deep Sleep...";
@@ -190,6 +383,26 @@ const char* HardwareController::fanProfileName(FanProfile f) {
         case FanProfile::Max: return "TURBO MAX";
     }
     return "AUTO CURVE";
+}
+
+const char* HardwareController::rgbModeName(RgbMode m) {
+    switch (m) {
+        case RgbMode::Static: return "STATIC GLOW";
+        case RgbMode::Breathing: return "BREATHING PULSE";
+        case RgbMode::Rainbow: return "RAINBOW CYCLE";
+        case RgbMode::Battery: return "BATTERY STATUS";
+        case RgbMode::Off: return "LIGHTS OFF";
+    }
+    return "STATIC GLOW";
+}
+
+const char* HardwareController::rgbPresetName(int idx) {
+    int count = rgbPresetCount();
+    return kRgbPresets[((idx % count) + count) % count].name;
+}
+
+int HardwareController::rgbPresetCount() {
+    return static_cast<int>(sizeof(kRgbPresets) / sizeof(kRgbPresets[0]));
 }
 
 } // namespace scarab

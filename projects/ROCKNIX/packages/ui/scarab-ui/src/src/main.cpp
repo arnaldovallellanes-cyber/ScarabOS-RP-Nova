@@ -20,10 +20,8 @@ namespace {
 void sortGameList(std::vector<RomEntry>& games, SortOrder order) {
     std::sort(games.begin(), games.end(), [order](const RomEntry& a, const RomEntry& b) {
         switch (order) {
-            case SortOrder::AlphabeticalAsc:
-                return a.title < b.title;
-            case SortOrder::AlphabeticalDesc:
-                return a.title > b.title;
+            case SortOrder::AlphabeticalAsc:  return a.title < b.title;
+            case SortOrder::AlphabeticalDesc: return a.title > b.title;
             case SortOrder::FavoritesFirst:
                 if (a.isFavorite != b.isFavorite) return a.isFavorite > b.isFavorite;
                 return a.title < b.title;
@@ -38,9 +36,28 @@ void sortGameList(std::vector<RomEntry>& games, SortOrder order) {
     });
 }
 
-void showToast(UIState& ui, const std::string& msg, uint32_t durationMs = 2600) {
+void showToast(UIState& ui, const std::string& msg, uint32_t durationMs = 2800) {
     ui.toastText = msg;
     ui.toastExpireTick = SDL_GetTicks() + durationMs;
+}
+
+void markTestedBit(ControllerLiveState& c, int bit) {
+    uint32_t mask = (1u << bit);
+    if ((c.testedMask & mask) == 0) {
+        c.testedMask |= mask;
+        c.totalButtonsTested++;
+    }
+}
+
+void pushTrail(std::vector<StickPoint>& trail, float x, float y) {
+    if (std::fabs(x) < 0.08f && std::fabs(y) < 0.08f) return;
+    if (!trail.empty()) {
+        float dx = trail.back().x - x;
+        float dy = trail.back().y - y;
+        if (dx * dx + dy * dy < 0.002f) return;
+    }
+    trail.push_back({x, y});
+    if (trail.size() > 160) trail.erase(trail.begin());
 }
 
 } // namespace
@@ -65,7 +82,6 @@ int main(int argc, char* argv[]) {
         else if (arg == "--height" && i + 1 < argc) winH = std::atoi(argv[++i]);
     }
 
-    // Fallback state path on desktop dev machines where /storage is read-only/absent
     if (const char* home = std::getenv("HOME")) {
         if (statePath == "/storage/.config/scarab/state.ini" && std::string(home) != "/storage") {
             statePath = std::string(home) + "/.config/scarab/state.ini";
@@ -104,7 +120,6 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // Logical 1280x960 4:3 coordinate space (Retroid Pocket Nova native)
     SDL_RenderSetLogicalSize(sdlRen, 1280, 960);
     SDL_ShowCursor(windowed ? SDL_ENABLE : SDL_DISABLE);
 
@@ -119,22 +134,33 @@ int main(int argc, char* argv[]) {
     scanner.loadState();
 
     UIState ui;
-    ui.highlightedSystem = 3; // Default focus on PlayStation 2 (ARMSX2 v3.0)
+    ui.highlightedSystem = 3; // Default focus: PlayStation 2 (ARMSX2 v3.0)
     ui.carouselAnimIndex = static_cast<float>(ui.highlightedSystem);
     ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
     ui.demoModeActive = (ui.totalScannedRoms == 0);
-
-    if (startScreen == "gamelist") {
-        ui.screen = ScreenMode::GameList;
-    } else if (startScreen == "quickmenu") {
-        ui.quickMenuOpen = true;
-    }
 
     HardwareController hwCtl;
     HardwareStatus hw;
     hwCtl.poll(hw);
 
-    // Open all connected SDL gamecontrollers
+    if (startScreen == "gamelist") {
+        ui.screen = ScreenMode::GameList;
+    } else if (startScreen == "quickmenu") {
+        ui.quickView = QuickView::Main;
+    } else if (startScreen == "network") {
+        hwCtl.scanWifiNetworks(hw);
+        ui.quickView = QuickView::Network;
+    } else if (startScreen == "rgb") {
+        ui.quickView = QuickView::RgbLights;
+    } else if (startScreen == "controls") {
+        ui.quickView = QuickView::ControllerTest;
+        ui.ctrlLive.leftX = 0.52f; ui.ctrlLive.leftY = -0.34f;
+        ui.ctrlLive.rightX = -0.25f; ui.ctrlLive.rightY = 0.48f;
+        ui.ctrlLive.trigL2 = 0.72f; ui.ctrlLive.trigR2 = 0.45f;
+        ui.ctrlLive.btnA = true; ui.ctrlLive.dpadUp = true;
+        ui.ctrlLive.totalButtonsTested = 4;
+    }
+
     std::vector<SDL_GameController*> controllers;
     auto openControllers = [&]() {
         for (auto* c : controllers) SDL_GameControllerClose(c);
@@ -144,6 +170,9 @@ int main(int argc, char* argv[]) {
             if (SDL_IsGameController(i)) {
                 if (auto* gc = SDL_GameControllerOpen(i)) {
                     controllers.push_back(gc);
+                    if (const char* name = SDL_GameControllerName(gc)) {
+                        ui.ctrlLive.controllerName = name;
+                    }
                 }
             }
         }
@@ -166,7 +195,6 @@ int main(int argc, char* argv[]) {
     };
     rebuildActiveGames();
 
-    // Headless screenshot capture mode for verification
     if (!screenshotPath.empty()) {
         renderer.render(ui, systems, romsBySystem, activeGames, hw);
         bool ok = renderer.saveScreenshotBMP(screenshotPath);
@@ -176,6 +204,14 @@ int main(int argc, char* argv[]) {
         SDL_Quit();
         return ok ? 0 : 2;
     }
+
+    auto triggerRumble = [&]() {
+        for (auto* gc : controllers) {
+            SDL_GameControllerRumble(gc, 0xA000, 0xD000, 450);
+        }
+        ui.ctrlLive.rumbleActive = true;
+        ui.ctrlLive.rumbleExpireTick = SDL_GetTicks() + 480;
+    };
 
     auto cycleSystemEmulator = [&](int delta) {
         auto& sys = systems[ui.highlightedSystem];
@@ -210,6 +246,19 @@ int main(int argc, char* argv[]) {
         rebuildActiveGames();
     };
 
+    static const std::vector<std::vector<std::string>> kKbLower = {
+        {"1","2","3","4","5","6","7","8","9","0","-","_"},
+        {"q","w","e","r","t","y","u","i","o","p","@","!"},
+        {"a","s","d","f","g","h","j","k","l",".","$","#"},
+        {"SHIFT","z","x","c","v","b","n","m","SPACE","DEL","CONNECT"}
+    };
+    static const std::vector<std::vector<std::string>> kKbUpper = {
+        {"!","@","#","$","%","^","&","*","(",")","+","="},
+        {"Q","W","E","R","T","Y","U","I","O","P","?","/"},
+        {"A","S","D","F","G","H","J","K","L",":",";","~"},
+        {"SHIFT","Z","X","C","V","B","N","M","SPACE","DEL","CONNECT"}
+    };
+
     enum class Action { None, Up, Down, Left, Right, Confirm, Back, X, Y, L1, R1, L3, R3, Select, Start };
 
     bool running = true;
@@ -219,8 +268,171 @@ int main(int argc, char* argv[]) {
     auto handleAction = [&](Action act) {
         if (act == Action::None) return;
 
-        if (ui.quickMenuOpen) {
-            constexpr int kMenuItems = 11;
+        // 1. Virtual Keyboard for Wi-Fi Password
+        if (ui.quickView == QuickView::WifiKeyboard) {
+            const auto& rows = ui.kbShift ? kKbUpper : kKbLower;
+            int nRows = static_cast<int>(rows.size());
+            switch (act) {
+                case Action::Up:
+                    ui.kbRow = (ui.kbRow - 1 + nRows) % nRows;
+                    ui.kbCol = std::min(ui.kbCol, static_cast<int>(rows[ui.kbRow].size()) - 1);
+                    break;
+                case Action::Down:
+                    ui.kbRow = (ui.kbRow + 1) % nRows;
+                    ui.kbCol = std::min(ui.kbCol, static_cast<int>(rows[ui.kbRow].size()) - 1);
+                    break;
+                case Action::Left:
+                    ui.kbCol = (ui.kbCol - 1 + static_cast<int>(rows[ui.kbRow].size())) % static_cast<int>(rows[ui.kbRow].size());
+                    break;
+                case Action::Right:
+                    ui.kbCol = (ui.kbCol + 1) % static_cast<int>(rows[ui.kbRow].size());
+                    break;
+                case Action::X:
+                    if (!ui.wifiPasswordBuf.empty()) ui.wifiPasswordBuf.pop_back();
+                    break;
+                case Action::Y:
+                    ui.kbShift = !ui.kbShift;
+                    break;
+                case Action::Back:
+                    ui.quickView = QuickView::Network;
+                    break;
+                case Action::Start:
+                    showToast(ui, hwCtl.connectWifi(hw, ui.wifiTargetSsid, ui.wifiPasswordBuf));
+                    ui.quickView = QuickView::Network;
+                    break;
+                case Action::Confirm: {
+                    const std::string& key = rows[ui.kbRow][ui.kbCol];
+                    if (key == "SHIFT") ui.kbShift = !ui.kbShift;
+                    else if (key == "SPACE") ui.wifiPasswordBuf += ' ';
+                    else if (key == "DEL") { if (!ui.wifiPasswordBuf.empty()) ui.wifiPasswordBuf.pop_back(); }
+                    else if (key == "CONNECT") {
+                        showToast(ui, hwCtl.connectWifi(hw, ui.wifiTargetSsid, ui.wifiPasswordBuf));
+                        ui.quickView = QuickView::Network;
+                    } else {
+                        ui.wifiPasswordBuf += key;
+                    }
+                    break;
+                }
+                default: break;
+            }
+            return;
+        }
+
+        // 2. Network, Wi-Fi & Airplane Mode Modal
+        if (ui.quickView == QuickView::Network) {
+            int totalItems = 5 + static_cast<int>(hw.net.networks.size());
+            switch (act) {
+                case Action::Up:
+                    ui.netMenuIndex = (ui.netMenuIndex - 1 + totalItems) % totalItems;
+                    break;
+                case Action::Down:
+                    ui.netMenuIndex = (ui.netMenuIndex + 1) % totalItems;
+                    break;
+                case Action::Back:
+                case Action::Start:
+                    ui.quickView = QuickView::Main;
+                    break;
+                case Action::Left:
+                case Action::Right:
+                case Action::Confirm:
+                    if (ui.netMenuIndex == 0) {
+                        showToast(ui, hwCtl.setAirplaneMode(hw, !hw.net.airplaneMode));
+                    } else if (ui.netMenuIndex == 1) {
+                        showToast(ui, hwCtl.setWifiEnabled(hw, !hw.net.wifiEnabled));
+                    } else if (ui.netMenuIndex == 2) {
+                        showToast(ui, hwCtl.setBluetoothEnabled(hw, !hw.net.bluetoothEnabled));
+                    } else if (ui.netMenuIndex == 3 && act == Action::Confirm) {
+                        showToast(ui, hwCtl.scanWifiNetworks(hw));
+                    } else if (ui.netMenuIndex == 4 && act == Action::Confirm) {
+                        showToast(ui, hwCtl.disconnectWifi(hw));
+                    } else if (ui.netMenuIndex >= 5 && act == Action::Confirm) {
+                        int nIdx = ui.netMenuIndex - 5;
+                        if (nIdx >= 0 && nIdx < static_cast<int>(hw.net.networks.size())) {
+                            const auto& target = hw.net.networks[nIdx];
+                            if (target.security.empty()) {
+                                showToast(ui, hwCtl.connectWifi(hw, target.ssid, ""));
+                            } else {
+                                ui.wifiTargetSsid = target.ssid;
+                                ui.wifiPasswordBuf.clear();
+                                ui.kbRow = 1; ui.kbCol = 0; ui.kbShift = false;
+                                ui.quickView = QuickView::WifiKeyboard;
+                            }
+                        }
+                    }
+                    break;
+                default: break;
+            }
+            return;
+        }
+
+        // 3. RGB Joystick Lights Studio Modal
+        if (ui.quickView == QuickView::RgbLights) {
+            constexpr int kRgbItems = 9;
+            switch (act) {
+                case Action::Up:
+                    ui.rgbMenuIndex = (ui.rgbMenuIndex - 1 + kRgbItems) % kRgbItems;
+                    break;
+                case Action::Down:
+                    ui.rgbMenuIndex = (ui.rgbMenuIndex + 1) % kRgbItems;
+                    break;
+                case Action::Back:
+                case Action::Start:
+                    ui.quickView = QuickView::Main;
+                    break;
+                case Action::Left:
+                case Action::Right:
+                case Action::Confirm: {
+                    int dir = (act == Action::Left) ? -1 : 1;
+                    switch (ui.rgbMenuIndex) {
+                        case 0: {
+                            int m = (static_cast<int>(hw.rgb.mode) + dir + 5) % 5;
+                            hw.rgb.mode = static_cast<RgbMode>(m);
+                            showToast(ui, hwCtl.applyRgb(hw));
+                            break;
+                        }
+                        case 1:
+                            showToast(ui, hwCtl.applyRgbPreset(hw, hw.rgb.presetIndex + dir));
+                            break;
+                        case 2:
+                            hw.rgb.brightness = std::clamp(hw.rgb.brightness + dir * 25, 0, 255);
+                            showToast(ui, hwCtl.applyRgb(hw));
+                            break;
+                        case 3:
+                            hw.rgb.r = std::clamp(hw.rgb.r + dir * 15, 0, 255);
+                            showToast(ui, hwCtl.applyRgb(hw));
+                            break;
+                        case 4:
+                            hw.rgb.g = std::clamp(hw.rgb.g + dir * 15, 0, 255);
+                            showToast(ui, hwCtl.applyRgb(hw));
+                            break;
+                        case 5:
+                            hw.rgb.b = std::clamp(hw.rgb.b + dir * 15, 0, 255);
+                            showToast(ui, hwCtl.applyRgb(hw));
+                            break;
+                        case 6:
+                            hw.rgb.dualTone = !hw.rgb.dualTone;
+                            hw.rgb.lr = 157; hw.rgb.lg = 78; hw.rgb.lb = 221;
+                            showToast(ui, hwCtl.applyRgb(hw));
+                            break;
+                        case 7:
+                            hw.rgb.mode = RgbMode::Off;
+                            hw.rgb.brightness = 0;
+                            showToast(ui, hwCtl.applyRgb(hw));
+                            break;
+                        case 8:
+                            showToast(ui, hwCtl.applyRgb(hw) + " [SAVED]");
+                            break;
+                    }
+                    break;
+                }
+                default: break;
+            }
+            return;
+        }
+
+        // 4. Main Quick Menu
+        if (ui.quickView == QuickView::Main) {
+            constexpr int kMenuItems = 14;
             switch (act) {
                 case Action::Up:
                     ui.quickMenuIndex = (ui.quickMenuIndex - 1 + kMenuItems) % kMenuItems;
@@ -230,75 +442,87 @@ int main(int argc, char* argv[]) {
                     break;
                 case Action::Back:
                 case Action::Start:
-                    ui.quickMenuOpen = false;
+                    ui.quickView = QuickView::None;
                     break;
                 case Action::Left:
                 case Action::Right:
                 case Action::Confirm: {
                     int dir = (act == Action::Left) ? -1 : 1;
                     switch (ui.quickMenuIndex) {
-                        case 0: {
+                        case 0:
+                            hwCtl.pollNetwork(hw);
+                            ui.netMenuIndex = 0;
+                            ui.quickView = QuickView::Network;
+                            break;
+                        case 1:
+                            ui.rgbMenuIndex = 0;
+                            ui.quickView = QuickView::RgbLights;
+                            break;
+                        case 2:
+                            ui.ctrlLive.leftTrail.clear();
+                            ui.ctrlLive.rightTrail.clear();
+                            ui.ctrlLive.testedMask = 0;
+                            ui.ctrlLive.totalButtonsTested = 0;
+                            ui.quickView = QuickView::ControllerTest;
+                            break;
+                        case 3: {
                             int p = (static_cast<int>(hw.powerProfile) + dir + 4) % 4;
                             showToast(ui, hwCtl.setPowerProfile(hw, static_cast<PowerProfile>(p)));
                             break;
                         }
-                        case 1:
+                        case 4:
                             showToast(ui, hwCtl.setRefreshRate(hw, hw.refreshHz == 120 ? 60 : 120));
                             break;
-                        case 2: {
+                        case 5: {
                             int f = (static_cast<int>(hw.fanProfile) + dir + 4) % 4;
                             showToast(ui, hwCtl.setFanProfile(hw, static_cast<FanProfile>(f)));
                             break;
                         }
-                        case 3:
+                        case 6:
                             showToast(ui, hwCtl.adjustBrightness(hw, dir * 10));
                             break;
-                        case 4:
+                        case 7:
                             showToast(ui, hwCtl.adjustVolume(hw, dir * 10));
                             break;
-                        case 5:
+                        case 8:
                             cycleSystemEmulator(dir);
                             break;
-                        case 6:
+                        case 9:
                             hw.amoledPureBlack = !hw.amoledPureBlack;
                             showToast(ui, hw.amoledPureBlack ? "AMOLED Pure Black #000000 Enabled" : "AMOLED Ambient Glow Enabled");
                             break;
-                        case 7:
+                        case 10:
                             ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
                             rebuildActiveGames();
                             showToast(ui, "Scan Complete: " + std::to_string(ui.totalScannedRoms) + " ROMs linked");
                             break;
-                        case 8:
+                        case 11:
                             if (act == Action::Confirm) {
                                 showToast(ui, hwCtl.switchToEmulationStation());
                                 running = false;
                             }
                             break;
-                        case 9:
+                        case 12:
                             if (act == Action::Confirm) {
                                 showToast(ui, hwCtl.triggerSleep());
-                                ui.quickMenuOpen = false;
+                                ui.quickView = QuickView::None;
                             }
                             break;
-                        case 10:
-                            if (act == Action::Left) {
-                                showToast(ui, hwCtl.triggerReboot());
-                            } else if (act == Action::Right) {
-                                showToast(ui, hwCtl.triggerShutdown());
-                            }
+                        case 13:
+                            if (act == Action::Left) showToast(ui, hwCtl.triggerReboot());
+                            else if (act == Action::Right) showToast(ui, hwCtl.triggerShutdown());
                             break;
                     }
                     break;
                 }
-                default:
-                    break;
+                default: break;
             }
             return;
         }
 
-        // Global shortcuts
+        // 5. Normal Carousel / GameList Navigation
         if (act == Action::Start) {
-            ui.quickMenuOpen = true;
+            ui.quickView = QuickView::Main;
             return;
         }
         if (act == Action::Select) {
@@ -339,11 +563,9 @@ int main(int argc, char* argv[]) {
                     hw.amoledPureBlack = !hw.amoledPureBlack;
                     showToast(ui, "Scarab Amolith AMOLED Calibration Updated");
                     break;
-                default:
-                    break;
+                default: break;
             }
         } else {
-            // GameList
             int cnt = static_cast<int>(activeGames.size());
             switch (act) {
                 case Action::Back:
@@ -388,8 +610,7 @@ int main(int argc, char* argv[]) {
                     rebuildActiveGames();
                     showToast(ui, "Rescanned Sector: " + std::to_string(activeGames.size()) + " titles");
                     break;
-                default:
-                    break;
+                default: break;
             }
         }
     };
@@ -401,6 +622,64 @@ int main(int argc, char* argv[]) {
                 running = false;
             } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) {
                 openControllers();
+            } else if (ui.quickView == QuickView::ControllerTest) {
+                // Dedicated low-level live capture for Controller Validator (every button tested cleanly)
+                auto& c = ui.ctrlLive;
+                if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
+                    bool down = (ev.type == SDL_KEYDOWN);
+                    switch (ev.key.keysym.sym) {
+                        case SDLK_ESCAPE: if (down) ui.quickView = QuickView::Main; break;
+                        case SDLK_UP:    c.dpadUp = down;    if (down) markTestedBit(c, 0); break;
+                        case SDLK_DOWN:  c.dpadDown = down;  if (down) markTestedBit(c, 1); break;
+                        case SDLK_LEFT:  c.dpadLeft = down;  if (down) markTestedBit(c, 2); break;
+                        case SDLK_RIGHT: c.dpadRight = down; if (down) markTestedBit(c, 3); break;
+                        case SDLK_z: case SDLK_RETURN: c.btnA = down; if (down) markTestedBit(c, 4); break;
+                        case SDLK_x: c.btnX = down; if (down) markTestedBit(c, 6); break;
+                        case SDLK_y: c.btnY = down; if (down) markTestedBit(c, 7); break;
+                        case SDLK_b: c.btnB = down; if (down) markTestedBit(c, 5); break;
+                        case SDLK_F2: c.btnM1 = down; if (down) markTestedBit(c, 15); break;
+                        case SDLK_F3: c.btnM2 = down; if (down) markTestedBit(c, 16); break;
+                        case SDLK_t: if (down) triggerRumble(); break;
+                        default: break;
+                    }
+                } else if (ev.type == SDL_CONTROLLERBUTTONDOWN || ev.type == SDL_CONTROLLERBUTTONUP) {
+                    bool down = (ev.type == SDL_CONTROLLERBUTTONDOWN);
+                    switch (ev.cbutton.button) {
+                        case SDL_CONTROLLER_BUTTON_DPAD_UP:       c.dpadUp = down;    if (down) markTestedBit(c, 0); break;
+                        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:     c.dpadDown = down;  if (down) markTestedBit(c, 1); break;
+                        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:     c.dpadLeft = down;  if (down) markTestedBit(c, 2); break;
+                        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:    c.dpadRight = down; if (down) markTestedBit(c, 3); break;
+                        case SDL_CONTROLLER_BUTTON_A:             c.btnA = down;      if (down) markTestedBit(c, 4); break;
+                        case SDL_CONTROLLER_BUTTON_B:             c.btnB = down;      if (down) markTestedBit(c, 5); break;
+                        case SDL_CONTROLLER_BUTTON_X:             c.btnX = down;      if (down) markTestedBit(c, 6); break;
+                        case SDL_CONTROLLER_BUTTON_Y:             c.btnY = down;      if (down) markTestedBit(c, 7); break;
+                        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:  c.btnL1 = down;     if (down) markTestedBit(c, 8); break;
+                        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: c.btnR1 = down;     if (down) markTestedBit(c, 9); break;
+                        case SDL_CONTROLLER_BUTTON_LEFTSTICK:     c.btnL3 = down;     if (down) markTestedBit(c, 10); break;
+                        case SDL_CONTROLLER_BUTTON_RIGHTSTICK:    c.btnR3 = down;     if (down) markTestedBit(c, 11); break;
+                        case SDL_CONTROLLER_BUTTON_BACK:          c.btnSelect = down; if (down) markTestedBit(c, 12); break;
+                        case SDL_CONTROLLER_BUTTON_START:         c.btnStart = down;  if (down) markTestedBit(c, 13); break;
+                        case SDL_CONTROLLER_BUTTON_GUIDE:         c.btnHome = down;   if (down) markTestedBit(c, 14); break;
+                        default: break;
+                    }
+                    if (c.btnL1 && c.btnR1) triggerRumble();
+                    if (c.btnStart && c.btnSelect) {
+                        c.btnStart = false;
+                        c.btnSelect = false;
+                        ui.quickView = QuickView::Main;
+                    }
+                } else if (ev.type == SDL_CONTROLLERAXISMOTION) {
+                    float norm = static_cast<float>(ev.caxis.value) / 32767.0f;
+                    switch (ev.caxis.axis) {
+                        case SDL_CONTROLLER_AXIS_LEFTX:  c.leftX = norm;  pushTrail(c.leftTrail, c.leftX, c.leftY); break;
+                        case SDL_CONTROLLER_AXIS_LEFTY:  c.leftY = norm;  pushTrail(c.leftTrail, c.leftX, c.leftY); break;
+                        case SDL_CONTROLLER_AXIS_RIGHTX: c.rightX = norm; pushTrail(c.rightTrail, c.rightX, c.rightY); break;
+                        case SDL_CONTROLLER_AXIS_RIGHTY: c.rightY = norm; pushTrail(c.rightTrail, c.rightX, c.rightY); break;
+                        case SDL_CONTROLLER_AXIS_TRIGGERLEFT:  c.trigL2 = std::max(0.0f, norm); break;
+                        case SDL_CONTROLLER_AXIS_TRIGGERRIGHT: c.trigR2 = std::max(0.0f, norm); break;
+                        default: break;
+                    }
+                }
             } else if (ev.type == SDL_KEYDOWN) {
                 Action act = Action::None;
                 switch (ev.key.keysym.sym) {
@@ -417,8 +696,8 @@ int main(int argc, char* argv[]) {
                     case SDLK_l: act = Action::L3; break;
                     case SDLK_r: act = Action::R3; break;
                     case SDLK_TAB: act = Action::Select; break;
-                    case SDLK_F2: case SDLK_m: act = Action::Start; break; // RP Nova M1 button = F2
-                    case SDLK_F3: act = Action::Select; break;             // RP Nova M2 button = F3
+                    case SDLK_F2: case SDLK_m: act = Action::Start; break;
+                    case SDLK_F3: act = Action::Select; break;
                     case SDLK_F10: running = false; break;
                     default: break;
                 }
@@ -458,24 +737,19 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // Smooth carousel animation (120fps responsive interpolation)
         float targetIdx = static_cast<float>(ui.highlightedSystem);
         float diff = targetIdx - ui.carouselAnimIndex;
-        if (std::fabs(diff) > 0.005f) {
-            ui.carouselAnimIndex += diff * 0.22f;
-        } else {
-            ui.carouselAnimIndex = targetIdx;
-        }
+        if (std::fabs(diff) > 0.005f) ui.carouselAnimIndex += diff * 0.22f;
+        else ui.carouselAnimIndex = targetIdx;
 
-        // Poll RP Nova hardware telemetry every 3 seconds
         uint32_t now = SDL_GetTicks();
-        if (now - lastHwPoll > 3000) {
+        if (now - lastHwPoll > 4000) {
             hwCtl.poll(hw);
             lastHwPoll = now;
         }
 
         renderer.render(ui, systems, romsBySystem, activeGames, hw);
-        SDL_Delay(8); // ~120 Hz cap when VSync is unavailable
+        SDL_Delay(8);
     }
 
     for (auto* c : controllers) SDL_GameControllerClose(c);
