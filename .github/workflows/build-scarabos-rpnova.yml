@@ -54,17 +54,7 @@ jobs:
           for f in abl_signed-SM8550.elf backup_abl.sh flash_abl.sh restore_backup_abl.sh; do
             mcopy -o -i "${WORK_DIR}/extract/base.img@@${PART1_OFFSET}" "::openabl/${f}" "${WORK_DIR}/extract/openabl-pkg/openabl/"
           done
-          cat > "${WORK_DIR}/extract/openabl-pkg/openabl/README-OPENABL.txt" <<'EOF'
-          ScarabOS OpenABL Bootloader Package for Retroid Pocket Nova (SM8550 / QCS8550)
-          =============================================================================
-          OpenABL is ALREADY bundled inside /openabl/ on the ScarabOS microSD image.
-          This standalone archive is included in every ScarabOS Release for convenience.
-
-          1. Copy the 'openabl' folder to /sdcard/openabl on your Retroid Pocket Nova (Android).
-          2. Run backup_abl.sh as root FIRST and back up abl_a.img + abl_b.img to your PC.
-          3. Run flash_abl.sh as root to install abl_signed-SM8550.elf into abl_a and abl_b.
-          4. Insert your flashed ScarabOS microSD, boot via OpenABL, and pick Retroid Pocket Nova.
-          EOF
+          cp tools/release-notes.md "${WORK_DIR}/extract/openabl-pkg/openabl/README-OPENABL.txt"
           (cd "${WORK_DIR}/extract/openabl-pkg" && zip -q -r "${GITHUB_WORKSPACE}/dist/ScarabOS-OpenABL-SM8550.zip" openabl)
           (cd dist && sha256sum ScarabOS-OpenABL-SM8550.zip > ScarabOS-OpenABL-SM8550.zip.sha256)
           ls -lh dist/
@@ -84,7 +74,6 @@ jobs:
             gcc make git unzip wget xz-utils bc gperf zip libxml-parser-perl \
             xsltproc xfonts-utils default-jre-headless python3-dev texinfo
           DEVICE=SM8550 ARCH=aarch64 DISTRO=ROCKNIX make image
-          # Extract OpenABL SM8550 from the built full image so every Release includes it standalone too
           mkdir -p dist "${RUNNER_TEMP}/openabl-pkg/openabl"
           FULL_IMG_GZ=$(ls target/ScarabOS-SM8550*.img.gz 2>/dev/null | head -n1 || true)
           if [ -n "${FULL_IMG_GZ}" ]; then
@@ -93,6 +82,7 @@ jobs:
             for f in abl_signed-SM8550.elf backup_abl.sh flash_abl.sh restore_backup_abl.sh; do
               mcopy -o -i "${RUNNER_TEMP}/full.img@@${PART1_OFFSET}" "::openabl/${f}" "${RUNNER_TEMP}/openabl-pkg/openabl/" || true
             done
+            cp tools/release-notes.md "${RUNNER_TEMP}/openabl-pkg/openabl/README-OPENABL.txt"
             (cd "${RUNNER_TEMP}/openabl-pkg" && zip -q -r "${GITHUB_WORKSPACE}/dist/ScarabOS-OpenABL-SM8550.zip" openabl)
             (cd dist && sha256sum ScarabOS-OpenABL-SM8550.zip > ScarabOS-OpenABL-SM8550.zip.sha256)
           fi
@@ -110,14 +100,7 @@ jobs:
           if ! gh release view "${{ inputs.release_tag }}" >/dev/null 2>&1; then
             gh release create "${{ inputs.release_tag }}" \
               --title "ScarabOS RP Nova (${{ inputs.release_tag }})" \
-              --notes "## ScarabOS for Retroid Pocket Nova (SM8550)
-
-Includes **OpenABL SM8550** both inside the microSD image (\`/openabl/\`) and as a standalone \`ScarabOS-OpenABL-SM8550.zip\` asset.
-
-### OpenABL Bootloader (SM8550 / Retroid Pocket Nova)
-- Already bundled in \`/openabl/\` (\`abl_signed-SM8550.elf\`, \`backup_abl.sh\`, \`flash_abl.sh\`, \`restore_backup_abl.sh\`) and attached as \`ScarabOS-OpenABL-SM8550.zip\`.
-- If OpenABL is already installed on your RP Nova, just flash the \`.img.gz\` to microSD and boot.
-- If on stock Retroid ABL: copy \`openabl/\` to \`/sdcard/openabl\`, run \`backup_abl.sh\` first (save \`abl_a.img\`/\`abl_b.img\` to PC), then run \`flash_abl.sh\`."
+              --notes-file tools/release-notes.md
           fi
           gh release upload "${{ inputs.release_tag }}" $FILES --clobber
 
