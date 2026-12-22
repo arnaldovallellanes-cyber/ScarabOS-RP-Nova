@@ -1,14 +1,237 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# ScarabOS Hardware Controller for Retroid Pocket Nova (Qualcomm QCS8550 / SM8550)
+# ScarabOS Hardware, Network, Wi-Fi, Airplane Mode & RGB Stick LED Controller
+# Tailored for Retroid Pocket Nova (Qualcomm QCS8550 / SM8550)
 
 set -u
 
 CFG_DIR="/storage/.config/scarab"
 mkdir -p "${CFG_DIR}"
+RGB_DAEMON_PID="/run/scarab-rgb.pid"
 
 CMD="${1:-}"
-ARG="${2:-}"
+SUB="${2:-}"
+
+stop_rgb_daemon() {
+  if [ -f "${RGB_DAEMON_PID}" ]; then
+    kill "$(cat "${RGB_DAEMON_PID}")" 2>/dev/null || true
+    rm -f "${RGB_DAEMON_PID}"
+  fi
+}
+
+apply_raw_rgb() {
+  local br="$1" rr="$2" rg="$3" rb="$4" lr="$5" lg="$6" lb="$7"
+  if [ -x /usr/bin/analog_sticks_ledcontrol ]; then
+    /usr/bin/analog_sticks_ledcontrol "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" 2>/dev/null || true
+    return
+  fi
+  local base="/sys/devices/platform"
+  for n in 1 2 3 4; do
+    [ -w "${base}/multi-ledl${n}/leds/rgb:l${n}/brightness" ] && echo "${br}" > "${base}/multi-ledl${n}/leds/rgb:l${n}/brightness" 2>/dev/null || true
+    [ -w "${base}/multi-ledl${n}/leds/rgb:l${n}/multi_intensity" ] && echo "${lb} ${lg} ${lr}" > "${base}/multi-ledl${n}/leds/rgb:l${n}/multi_intensity" 2>/dev/null || true
+    [ -w "${base}/multi-ledr${n}/leds/rgb:r${n}/brightness" ] && echo "${br}" > "${base}/multi-ledr${n}/leds/rgb:r${n}/brightness" 2>/dev/null || true
+    [ -w "${base}/multi-ledr${n}/leds/rgb:r${n}/multi_intensity" ] && echo "${rb} ${rg} ${rr}" > "${base}/multi-ledr${n}/leds/rgb:r${n}/multi_intensity" 2>/dev/null || true
+  done
+}
+
+set_rgb() {
+  local mode="${1:-static}"
+  local br="${2:-180}"
+  local rr="${3:-157}" rg="${4:-78}" rb="${5:-221}"
+  local lr="${6:-$rr}" lg="${7:-$rg}" lb="${8:-$rb}"
+
+  stop_rgb_daemon
+
+  cat > "${CFG_DIR}/rgb.conf" <<EOF
+RGB_MODE="${mode}"
+RGB_BRIGHTNESS="${br}"
+RGB_R="${rr}"
+RGB_G="${rg}"
+RGB_B="${rb}"
+RGB_LR="${lr}"
+RGB_LG="${lg}"
+RGB_LB="${lb}"
+EOF
+
+  case "${mode}" in
+    off)
+      systemctl stop batteryledstatus.service 2>/dev/null || true
+      apply_raw_rgb 0 0 0 0 0 0 0
+      [ -x /usr/bin/ledcontrol ] && /usr/bin/ledcontrol off 2>/dev/null || true
+      ;;
+    battery)
+      apply_raw_rgb 0 0 0 0 0 0 0
+      if [ -x /usr/bin/ledcontrol ]; then
+        /usr/bin/ledcontrol battery 2>/dev/null || true
+      else
+        systemctl restart batteryledstatus.service 2>/dev/null || true
+      fi
+      ;;
+    static)
+      systemctl stop batteryledstatus.service 2>/dev/null || true
+      apply_raw_rgb "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}"
+      ;;
+    breathing)
+      systemctl stop batteryledstatus.service 2>/dev/null || true
+      (
+        step=0
+        while true; do
+          # Triangle pulse from 15% to 100% of requested brightness
+          phase=$(( step % 40 ))
+          if [ "${phase}" -lt 20 ]; then
+            cur=$(( br * (15 + phase * 4) / 100 ))
+          else
+            cur=$(( br * (15 + (40 - phase) * 4) / 100 ))
+          fi
+          [ "${cur}" -gt 255 ] && cur=255
+          apply_raw_rgb "${cur}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}"
+          step=$(( step + 1 ))
+          sleep 0.08
+        done
+      ) >/dev/null 2>&1 &
+      echo $! > "${RGB_DAEMON_PID}"
+      ;;
+    rainbow)
+      systemctl stop batteryledstatus.service 2>/dev/null || true
+      (
+        hue=0
+        while true; do
+          h=$(( hue % 360 ))
+          sec=$(( h / 60 ))
+          f=$(( (h % 60) * 255 / 60 ))
+          inv=$(( 255 - f ))
+          case "${sec}" in
+            0) r=255; g=$f;   b=0   ;;
+            1) r=$inv; g=255; b=0   ;;
+            2) r=0;   g=255; b=$f   ;;
+            3) r=0;   g=$inv; b=255 ;;
+            4) r=$f;  g=0;   b=255 ;;
+            *) r=255; g=0;   b=$inv ;;
+          esac
+          apply_raw_rgb "${br}" "${r}" "${g}" "${b}" "${r}" "${g}" "${b}"
+          hue=$(( hue + 6 ))
+          sleep 0.09
+        done
+      ) >/dev/null 2>&1 &
+      echo $! > "${RGB_DAEMON_PID}"
+      ;;
+  esac
+}
+
+restore_rgb() {
+  if [ -f "${CFG_DIR}/rgb.conf" ]; then
+    # shellcheck disable=SC1090
+    . "${CFG_DIR}/rgb.conf"
+    set_rgb "${RGB_MODE:-static}" "${RGB_BRIGHTNESS:-180}" \
+            "${RGB_R:-157}" "${RGB_G:-78}" "${RGB_B:-221}" \
+            "${RGB_LR:-157}" "${RGB_LG:-78}" "${RGB_LB:-221}"
+  else
+    # Default Scarab Neon Purple (#9D4EDD)
+    set_rgb static 180 157 78 221 157 78 221
+  fi
+}
+
+net_status() {
+  local airplane=0 wifi=0 bt=0 ssid="" ip="" signal=0
+  if command -v rfkill >/dev/null 2>&1; then
+    if ! rfkill list 2>/dev/null | grep -q "Soft blocked: no"; then
+      airplane=1
+    fi
+  fi
+  if command -v nmcli >/dev/null 2>&1; then
+    [ "$(nmcli -t -f WIFI general 2>/dev/null | head -n1)" = "enabled" ] && wifi=1
+    local active_line
+    active_line=$(nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi list 2>/dev/null | grep '^yes:' | head -n1 || true)
+    if [ -n "${active_line}" ]; then
+      ssid=$(echo "${active_line}" | cut -d: -f2)
+      signal=$(echo "${active_line}" | cut -d: -f3)
+    fi
+  fi
+  if command -v bluetoothctl >/dev/null 2>&1; then
+    bluetoothctl show 2>/dev/null | grep -q "Powered: yes" && bt=1
+  fi
+  local wdev
+  wdev=$(ls /sys/class/net 2>/dev/null | grep -m1 '^wlan' || true)
+  if [ -n "${wdev}" ] && command -v ip >/dev/null 2>&1; then
+    ip=$(ip -4 -o addr show dev "${wdev}" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1 || true)
+  fi
+  echo "AIRPLANE=${airplane}"
+  echo "WIFI=${wifi}"
+  echo "BT=${bt}"
+  echo "SSID=${ssid}"
+  echo "IP=${ip}"
+  echo "SIGNAL=${signal}"
+}
+
+net_cmd() {
+  local action="${1:-status}"
+  case "${action}" in
+    status)
+      net_status
+      ;;
+    airplane)
+      local state="${2:-off}"
+      if [ "${state}" = "on" ]; then
+        command -v nmcli >/dev/null 2>&1 && nmcli radio all off 2>/dev/null || true
+        command -v rfkill >/dev/null 2>&1 && rfkill block all 2>/dev/null || true
+        echo "on" > "${CFG_DIR}/airplane_mode"
+      else
+        command -v rfkill >/dev/null 2>&1 && rfkill unblock all 2>/dev/null || true
+        command -v nmcli >/dev/null 2>&1 && nmcli radio all on 2>/dev/null || true
+        echo "off" > "${CFG_DIR}/airplane_mode"
+      fi
+      ;;
+    wifi)
+      local state="${2:-on}"
+      if [ "${state}" = "on" ]; then
+        command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi 2>/dev/null || true
+        command -v nmcli >/dev/null 2>&1 && nmcli radio wifi on 2>/dev/null || true
+        echo "off" > "${CFG_DIR}/airplane_mode"
+      else
+        command -v nmcli >/dev/null 2>&1 && nmcli radio wifi off 2>/dev/null || true
+      fi
+      ;;
+    bt)
+      local state="${2:-on}"
+      if [ "${state}" = "on" ]; then
+        command -v rfkill >/dev/null 2>&1 && rfkill unblock bluetooth 2>/dev/null || true
+        command -v bluetoothctl >/dev/null 2>&1 && bluetoothctl power on >/dev/null 2>&1 || true
+        echo "off" > "${CFG_DIR}/airplane_mode"
+      else
+        command -v bluetoothctl >/dev/null 2>&1 && bluetoothctl power off >/dev/null 2>&1 || true
+      fi
+      ;;
+    scan)
+      if command -v nmcli >/dev/null 2>&1; then
+        nmcli dev wifi rescan >/dev/null 2>&1 || true
+        sleep 1
+        nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID dev wifi list 2>/dev/null \
+          | awk -F: 'NF>=4 && $4!="" { if (!seen[$4]++) print $1 "|" $2 "|" $3 "|" $4 }' \
+          | head -n 25
+      fi
+      ;;
+    connect)
+      local ssid="${2:-}"
+      local psk="${3:-}"
+      if [ -z "${ssid}" ] || ! command -v nmcli >/dev/null 2>&1; then
+        exit 1
+      fi
+      nmcli connection delete "${ssid}" >/dev/null 2>&1 || true
+      if [ -n "${psk}" ]; then
+        nmcli dev wifi connect "${ssid}" password "${psk}"
+      else
+        nmcli dev wifi connect "${ssid}"
+      fi
+      ;;
+    disconnect)
+      local wdev
+      wdev=$(ls /sys/class/net 2>/dev/null | grep -m1 '^wlan' || true)
+      if [ -n "${wdev}" ] && command -v nmcli >/dev/null 2>&1; then
+        nmcli device disconnect "${wdev}" >/dev/null 2>&1 || true
+      fi
+      ;;
+  esac
+}
 
 set_power_profile() {
   local mode="$1"
@@ -17,36 +240,18 @@ set_power_profile() {
   local boost="0"
 
   case "${mode}" in
-    eco)
-      gov="powersave"
-      gpu_gov="powersave"
-      ;;
-    balanced)
-      gov="schedutil"
-      gpu_gov="simple_ondemand"
-      ;;
-    performance)
-      gov="performance"
-      gpu_gov="msm-adreno-tz"
-      boost="1"
-      ;;
-    overdrive)
-      gov="performance"
-      gpu_gov="performance"
-      boost="1"
-      ;;
+    eco)         gov="powersave";   gpu_gov="powersave" ;;
+    balanced)    gov="schedutil";   gpu_gov="simple_ondemand" ;;
+    performance) gov="performance"; gpu_gov="msm-adreno-tz"; boost="1" ;;
+    overdrive)   gov="performance"; gpu_gov="performance";   boost="1" ;;
   esac
 
   for p in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
     [ -w "$p" ] && echo "${gov}" > "$p" 2>/dev/null || true
   done
-
   for g in /sys/class/devfreq/*gpu*/governor /sys/class/devfreq/*kgsl*/governor; do
-    if [ -w "$g" ]; then
-      echo "${gpu_gov}" > "$g" 2>/dev/null || echo "performance" > "$g" 2>/dev/null || true
-    fi
+    [ -w "$g" ] && { echo "${gpu_gov}" > "$g" 2>/dev/null || echo "performance" > "$g" 2>/dev/null || true; }
   done
-
   if [ "${boost}" = "1" ]; then
     for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq; do
       [ -r "$f" ] && cat "$f" > "${f%scaling_max_freq}scaling_min_freq" 2>/dev/null || true
@@ -56,38 +261,31 @@ set_power_profile() {
       [ -r "$f" ] && cat "$f" > "${f%cpuinfo_min_freq}scaling_min_freq" 2>/dev/null || true
     done
   fi
-
   echo "${mode}" > "${CFG_DIR}/power_profile"
 }
 
 set_fan_profile() {
   local mode="$1"
-  local pwm_val=""
-  local enable_val="2"
-
+  local pwm_val="" enable_val="2"
   case "${mode}" in
     auto)  enable_val="2"; pwm_val="" ;;
     quiet) enable_val="1"; pwm_val="85" ;;
     cool)  enable_val="1"; pwm_val="170" ;;
     max)   enable_val="1"; pwm_val="255" ;;
   esac
-
   for hw in /sys/class/hwmon/hwmon*; do
-    if [ -w "${hw}/pwm1_enable" ]; then
-      echo "${enable_val}" > "${hw}/pwm1_enable" 2>/dev/null || true
-    fi
-    if [ -n "${pwm_val}" ] && [ -w "${hw}/pwm1" ]; then
-      echo "${pwm_val}" > "${hw}/pwm1" 2>/dev/null || true
-    fi
+    [ -w "${hw}/pwm1_enable" ] && echo "${enable_val}" > "${hw}/pwm1_enable" 2>/dev/null || true
+    [ -n "${pwm_val}" ] && [ -w "${hw}/pwm1" ] && echo "${pwm_val}" > "${hw}/pwm1" 2>/dev/null || true
   done
-
   echo "${mode}" > "${CFG_DIR}/fan_profile"
 }
 
 set_refresh_rate() {
   local hz="$1"
   [ "${hz}" != "60" ] && hz="120"
-  if command -v kscreen-doctor >/dev/null 2>&1; then
+  if command -v swaymsg >/dev/null 2>&1; then
+    swaymsg "output DSI-1 mode 1280x960@${hz}Hz" 2>/dev/null || true
+  elif command -v kscreen-doctor >/dev/null 2>&1; then
     kscreen-doctor "output.DSI-1.mode.1280x960@${hz}" 2>/dev/null || true
   elif command -v wlr-randr >/dev/null 2>&1; then
     wlr-randr --output DSI-1 --mode "1280x960@${hz}" 2>/dev/null || true
@@ -99,9 +297,9 @@ set_brightness() {
   local pct="$1"
   for bl in /sys/class/backlight/*; do
     if [ -r "${bl}/max_brightness" ] && [ -w "${bl}/brightness" ]; then
-      local max_b
+      local max_b target
       max_b=$(cat "${bl}/max_brightness")
-      local target=$(( (max_b * pct) / 100 ))
+      target=$(( (max_b * pct) / 100 ))
       [ "${target}" -lt 5 ] && target=5
       echo "${target}" > "${bl}/brightness" 2>/dev/null || true
       break
@@ -121,13 +319,25 @@ set_volume() {
 }
 
 case "${CMD}" in
-  power)      set_power_profile "${ARG}" ;;
-  fan)        set_fan_profile "${ARG}" ;;
-  refresh)    set_refresh_rate "${ARG}" ;;
-  brightness) set_brightness "${ARG}" ;;
-  volume)     set_volume "${ARG}" ;;
+  power)      set_power_profile "${SUB}" ;;
+  fan)        set_fan_profile "${SUB}" ;;
+  refresh)    set_refresh_rate "${SUB}" ;;
+  brightness) set_brightness "${SUB}" ;;
+  volume)     set_volume "${SUB}" ;;
+  rgb)
+    if [ "${SUB}" = "restore" ]; then
+      restore_rgb
+    else
+      shift
+      set_rgb "$@"
+    fi
+    ;;
+  net)
+    shift
+    net_cmd "$@"
+    ;;
   frontend)
-    if [ "${ARG}" = "es" ]; then
+    if [ "${SUB}" = "es" ]; then
       echo "es" > "${CFG_DIR}/frontend"
     else
       echo "scarab" > "${CFG_DIR}/frontend"
@@ -137,7 +347,7 @@ case "${CMD}" in
   reboot)     systemctl reboot ;;
   shutdown)   systemctl poweroff ;;
   *)
-    echo "Usage: scarab-hwctl {power|fan|refresh|brightness|volume|frontend|sleep|reboot|shutdown} [arg]"
+    echo "Usage: scarab-hwctl {power|fan|refresh|brightness|volume|rgb|net|frontend|sleep|reboot|shutdown} [args]"
     exit 1
     ;;
 esac

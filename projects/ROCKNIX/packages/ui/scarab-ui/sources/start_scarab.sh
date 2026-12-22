@@ -5,6 +5,26 @@
 CFG_DIR="/storage/.config/scarab"
 mkdir -p "${CFG_DIR}"
 
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/var/run/0-runtime-dir}"
+export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-pulseaudio}"
+export SDL_GAMECONTROLLER_ALLOW_BACKGROUND_EVENTS=0
+
+# Wait up to 15 seconds for Sway/Wayland compositor socket to become ready
+for _ in $(seq 1 150); do
+  for sock in "${XDG_RUNTIME_DIR}"/wayland-*; do
+    if [ -S "${sock}" ]; then
+      export WAYLAND_DISPLAY="$(basename "${sock}")"
+      break 2
+    fi
+  done
+  sleep 0.1
+done
+
+# Apply ScarabOS wallpaper in Sway so no ROCKNIX backdrop ever flashes
+if command -v swaymsg >/dev/null 2>&1 && [ -f /usr/share/scarab/scarab-splash.png ]; then
+  swaymsg 'output * bg /usr/share/scarab/scarab-splash.png fill #000000' >/dev/null 2>&1 || true
+fi
+
 # Apply saved Retroid Pocket Nova hardware preferences on boot
 if [ -f "${CFG_DIR}/power_profile" ]; then
   /usr/bin/scarab-hwctl power "$(cat "${CFG_DIR}/power_profile")" 2>/dev/null || true
@@ -18,14 +38,32 @@ else
   /usr/bin/scarab-hwctl refresh 120 2>/dev/null || true
 fi
 
-# Ensure modern ROM directories exist including Switch, Wii U, PS3, PS2, 3DS, GC, Wii, Xbox, Ports
-for dir in switch wiiu ps3 ps2 gc wii xbox 3ds psvita psp dreamcast saturn n64 nds psx snes gba megadrive nes gbc pcengine arcade neogeo ports; do
+# Restore ScarabOS RGB Stick Lights (defaults to Scarab Neon Purple #9D4EDD)
+/usr/bin/scarab-hwctl rgb restore 2>/dev/null || true
+
+# Ensure all 24 modern + retro ROM directories exist
+for dir in switch wiiu ps3 ps2 gamecube wii xbox 3ds psvita psp dreamcast saturn n64 nds psx snes gba genesis nes gbc pcengine arcade neogeo ports; do
   mkdir -p "/storage/roms/${dir}" 2>/dev/null || true
 done
 
-export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
-export SDL_GAMECONTROLLER_ALLOW_BACKGROUND_EVENTS=0
-export MESA_LOADER_DRIVER_OVERRIDE=kgsl
-export TU_DEBUG=""
+# Do NOT override MESA_LOADER_DRIVER_OVERRIDE (SM8550 mainline uses freedreno/msm)
+unset MESA_LOADER_DRIVER_OVERRIDE
 
-exec /usr/bin/scarab-ui --roms-dir /storage/roms --state-file "${CFG_DIR}/state.ini"
+LOG_FILE="/var/log/scarab-ui.log"
+echo "=== Starting ScarabOS UI ($(date)) WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-unset} ===" >> "${LOG_FILE}"
+
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  export SDL_VIDEODRIVER="wayland"
+  /usr/bin/scarab-ui --roms-dir /storage/roms --state-file "${CFG_DIR}/state.ini" >> "${LOG_FILE}" 2>&1
+  RC=$?
+  # Only fallback to kmsdrm if Wayland initialization failed immediately
+  if [ "${RC}" -ne 0 ]; then
+    echo "Wayland launch exited with ${RC}, retrying with kmsdrm..." >> "${LOG_FILE}"
+    export SDL_VIDEODRIVER="kmsdrm"
+    exec /usr/bin/scarab-ui --roms-dir /storage/roms --state-file "${CFG_DIR}/state.ini" >> "${LOG_FILE}" 2>&1
+  fi
+  exit "${RC}"
+else
+  export SDL_VIDEODRIVER="kmsdrm"
+  exec /usr/bin/scarab-ui --roms-dir /storage/roms --state-file "${CFG_DIR}/state.ini" >> "${LOG_FILE}" 2>&1
+fi

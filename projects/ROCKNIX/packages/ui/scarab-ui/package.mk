@@ -25,7 +25,10 @@ makeinstall_target() {
   cp -a ${PKG_DIR}/sources/start_scarab.sh ${INSTALL}/usr/bin/start_scarab.sh
   chmod 0755 ${INSTALL}/usr/bin/scarab-hwctl ${INSTALL}/usr/bin/start_scarab.sh
 
-  mkdir -p ${INSTALL}/usr/config/modules
+  mkdir -p ${INSTALL}/usr/config/modules ${INSTALL}/usr/share/scarab
   cp -a ${PKG_DIR}/sources/"Switch to Scarab UI.sh" ${INSTALL}/usr/config/modules/
   chmod 0755 ${INSTALL}/usr/config/modules/"Switch to Scarab UI.sh"
+  if [ -d ${PKG_DIR}/src/assets ]; then
+    cp -a ${PKG_DIR}/src/assets/*.png ${INSTALL}/usr/share/scarab/
+  fi
 }

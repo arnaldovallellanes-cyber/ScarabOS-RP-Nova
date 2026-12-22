@@ -14,12 +14,12 @@ struct ColorRGB {
 };
 
 struct EmulatorSpec {
-    std::string id;          // e.g., "armsx2-sa", "eden-sa", "libretro:bsnes_hd_beta"
-    std::string displayName; // e.g., "ARMSX2 v3.0 (Vulkan)"
-    std::string runner;      // "runemu", "direct", "portmaster"
-    std::string emuArg;      // ROCKNIX runemu -E arg or binary path
-    std::string coreArg;     // ROCKNIX runemu -C arg or extra CLI flag
-    std::string badge;       // e.g., "ARM64 JIT", "VULKAN", "MODERN"
+    std::string id;
+    std::string displayName;
+    std::string runner;
+    std::string emuArg;
+    std::string coreArg;
+    std::string badge;
 };
 
 struct GameSystem {
@@ -28,7 +28,7 @@ struct GameSystem {
     std::string shortLogo;
     std::string manufacturer;
     std::string releaseYear;
-    std::string generation; // "MODERN", "3D CLASSICS", "16-BIT", "HANDHELD", "ARCADE"
+    std::string generation;
     std::string romFolder;
     std::vector<std::string> extensions;
     ColorRGB signatureColor;
@@ -54,7 +54,7 @@ struct RomEntry {
     int playCount = 0;
     bool isFavorite = false;
     bool isDemo = false;
-    std::string customEmulatorId; // optional per-game override
+    std::string customEmulatorId;
 };
 
 enum class SortOrder {
@@ -68,6 +68,15 @@ enum class SortOrder {
 enum class ScreenMode {
     SystemCarousel,
     GameList
+};
+
+enum class QuickView {
+    None,
+    Main,
+    Network,
+    WifiKeyboard,
+    RgbLights,
+    ControllerTest
 };
 
 enum class PowerProfile {
@@ -84,6 +93,63 @@ enum class FanProfile {
     Max
 };
 
+enum class RgbMode {
+    Static,
+    Breathing,
+    Rainbow,
+    Battery,
+    Off
+};
+
+struct WifiNetwork {
+    std::string ssid;
+    int signal = 0;
+    std::string security;
+    bool connected = false;
+};
+
+struct NetworkState {
+    bool airplaneMode = false;
+    bool wifiEnabled = true;
+    bool bluetoothEnabled = true;
+    std::string activeSsid;
+    std::string ipAddress = "Offline";
+    int signalPercent = 0;
+    std::vector<WifiNetwork> networks;
+};
+
+struct RgbState {
+    RgbMode mode = RgbMode::Static;
+    int brightness = 180; // 0..255
+    int r = 157, g = 78, b = 221;   // Default Scarab Neon Purple (#9D4EDD)
+    int lr = 157, lg = 78, lb = 221;
+    bool dualTone = false;
+    int presetIndex = 0;
+};
+
+struct StickPoint {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+struct ControllerLiveState {
+    std::string controllerName = "Retroid Pocket Nova Gamepad";
+    bool dpadUp = false, dpadDown = false, dpadLeft = false, dpadRight = false;
+    bool btnA = false, btnB = false, btnX = false, btnY = false;
+    bool btnL1 = false, btnR1 = false, btnL3 = false, btnR3 = false;
+    bool btnSelect = false, btnStart = false, btnHome = false;
+    bool btnM1 = false, btnM2 = false;
+    float leftX = 0.0f, leftY = 0.0f;
+    float rightX = 0.0f, rightY = 0.0f;
+    float trigL2 = 0.0f, trigR2 = 0.0f;
+    bool rumbleActive = false;
+    uint32_t rumbleExpireTick = 0;
+    int totalButtonsTested = 0;
+    uint32_t testedMask = 0;
+    std::vector<StickPoint> leftTrail;
+    std::vector<StickPoint> rightTrail;
+};
+
 struct HardwareStatus {
     std::string deviceModel = "Retroid Pocket Nova";
     std::string socName = "QCS8550 | Adreno 740";
@@ -96,7 +162,8 @@ struct HardwareStatus {
     int volumePercent = 75;
     PowerProfile powerProfile = PowerProfile::Performance;
     FanProfile fanProfile = FanProfile::Auto;
-    std::string wifiIp = "Offline";
+    NetworkState net;
+    RgbState rgb;
     bool gamepadConnected = true;
     bool amoledPureBlack = true;
 };

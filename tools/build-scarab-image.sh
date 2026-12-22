@@ -69,10 +69,33 @@ mkdir -p "${SQFS_ROOT}/usr/config/modules"
 install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/ui/scarab-ui/sources/Switch to Scarab UI.sh" \
   "${SQFS_ROOT}/usr/config/modules/Switch to Scarab UI.sh"
 
-# 2. RP Nova Defaults & Eden Switch Launcher
+# 2. RP Nova Defaults, ScarabOS Branded Logo/Splash, Sway Wallpaper, Boot Services & Eden Launcher
 mkdir -p "${SQFS_ROOT}/usr/share/scarab"
 install -m 0644 "${REPO_ROOT}/projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab/rpnova-defaults.conf" \
   "${SQFS_ROOT}/usr/share/scarab/rpnova-defaults.conf"
+if [ -f "${REPO_ROOT}/projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab/scarab-logo.png" ]; then
+  install -m 0644 "${REPO_ROOT}/projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab/scarab-logo.png" \
+    "${SQFS_ROOT}/usr/share/scarab/scarab-logo.png"
+  if [ -d "${SQFS_ROOT}/usr/config/emulationstation/resources" ]; then
+    install -m 0644 "${REPO_ROOT}/projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab/scarab-logo.png" \
+      "${SQFS_ROOT}/usr/config/emulationstation/resources/logo.png"
+  fi
+fi
+if [ -f "${REPO_ROOT}/projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab/scarab-splash.png" ]; then
+  install -m 0644 "${REPO_ROOT}/projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab/scarab-splash.png" \
+    "${SQFS_ROOT}/usr/share/scarab/scarab-splash.png"
+  # Ensure Sway boots with ScarabOS AMOLED splash background instead of ROCKNIX
+  if [ -f "${SQFS_ROOT}/usr/lib/autostart/common/111-sway-init" ]; then
+    if ! grep -q "scarab-splash.png" "${SQFS_ROOT}/usr/lib/autostart/common/111-sway-init"; then
+      printf '\necho "output * bg /usr/share/scarab/scarab-splash.png fill #000000" >> $SWAY_HOME/config\n' \
+        >> "${SQFS_ROOT}/usr/lib/autostart/common/111-sway-init"
+    fi
+  fi
+fi
+# Ensure emustation.service ALSO routes through start_es.sh -> start_scarab.sh
+if [ -f "${SQFS_ROOT}/usr/lib/systemd/system/emustation.service" ]; then
+  sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/start_es.sh|' "${SQFS_ROOT}/usr/lib/systemd/system/emustation.service"
+fi
 install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/emulators/standalone/eden-sa/sources/start_eden.sh" \
   "${SQFS_ROOT}/usr/bin/start_eden.sh"
 
