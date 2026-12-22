@@ -21,6 +21,9 @@ struct UIState {
     int quickMenuIndex = 0;
     int netMenuIndex = 0;
     int rgbMenuIndex = 0;
+    int romImpIndex = 0;
+    int emuMgrIndex = 0;
+    int updaterIndex = 0;
 
     // On-screen gamepad keyboard for Wi-Fi password entry
     std::string wifiTargetSsid;
@@ -95,6 +98,9 @@ private:
     void drawWifiKeyboardModal(const UIState& ui);
     void drawRgbLightsModal(const UIState& ui, const HardwareStatus& hw);
     void drawControllerTestModal(const UIState& ui, const HardwareStatus& hw);
+    void drawRomImporterModal(const UIState& ui, const HardwareStatus& hw);
+    void drawEmulatorManagerModal(const UIState& ui, const std::vector<GameSystem>& systems, const HardwareStatus& hw);
+    void drawUpdaterModal(const UIState& ui, const HardwareStatus& hw);
     void drawFooterHint(int& x, int y, const std::string& key, const std::string& label, ColorRGB accent);
     void drawToast(const UIState& ui);
 };

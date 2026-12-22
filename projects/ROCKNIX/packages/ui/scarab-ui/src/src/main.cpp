@@ -159,6 +159,20 @@ int main(int argc, char* argv[]) {
         ui.ctrlLive.trigL2 = 0.72f; ui.ctrlLive.trigR2 = 0.45f;
         ui.ctrlLive.btnA = true; ui.ctrlLive.dpadUp = true;
         ui.ctrlLive.totalButtonsTested = 4;
+    } else if (startScreen == "roms") {
+        hw.net.activeSsid = "Scarab_5GHz";
+        hw.net.ipAddress = "192.168.1.42";
+        hw.webdropRunning = true;
+        hw.lastImportSummary = "WebDrop LIVE at http://192.168.1.42:8080";
+        ui.quickView = QuickView::RomImporter;
+    } else if (startScreen == "emulators") {
+        ui.emuMgrIndex = 5; // PlayStation 2 (ARMSX2 v3.0)
+        ui.quickView = QuickView::EmulatorManager;
+    } else if (startScreen == "updater") {
+        hw.net.activeSsid = "Scarab_5GHz";
+        hw.net.ipAddress = "192.168.1.42";
+        hwCtl.checkForUpdates(hw);
+        ui.quickView = QuickView::Updater;
     }
 
     std::vector<SDL_GameController*> controllers;
@@ -430,9 +444,158 @@ int main(int argc, char* argv[]) {
             return;
         }
 
-        // 4. Main Quick Menu
+        // 4. ROM & BIOS Importer Modal (USB Auto-Import + Wireless WebDrop :8080)
+        if (ui.quickView == QuickView::RomImporter) {
+            constexpr int kRomImpItems = 5;
+            switch (act) {
+                case Action::Up:
+                    ui.romImpIndex = (ui.romImpIndex - 1 + kRomImpItems) % kRomImpItems;
+                    break;
+                case Action::Down:
+                    ui.romImpIndex = (ui.romImpIndex + 1) % kRomImpItems;
+                    break;
+                case Action::Back:
+                case Action::Start:
+                    ui.quickView = QuickView::Main;
+                    break;
+                case Action::Left:
+                case Action::Right:
+                case Action::Confirm:
+                    switch (ui.romImpIndex) {
+                        case 0:
+                            showToast(ui, hwCtl.toggleWebDrop(hw, !hw.webdropRunning), 4200);
+                            break;
+                        case 1:
+                            if (act == Action::Confirm) {
+                                showToast(ui, hwCtl.importRomsFromUsb(hw), 4200);
+                                ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
+                                ui.demoModeActive = (ui.totalScannedRoms == 0);
+                                rebuildActiveGames();
+                            }
+                            break;
+                        case 2:
+                            if (act == Action::Confirm) {
+                                showToast(ui, hwCtl.initRomDirectories(), 3200);
+                            }
+                            break;
+                        case 3:
+                            if (act == Action::Confirm) {
+                                ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
+                                ui.demoModeActive = (ui.totalScannedRoms == 0);
+                                rebuildActiveGames();
+                                showToast(ui, "Library Rescanned: " + std::to_string(ui.totalScannedRoms) + " physical ROM(s) linked");
+                            }
+                            break;
+                        case 4:
+                            if (act == Action::Confirm) {
+                                hwCtl.pollNetwork(hw);
+                                ui.netMenuIndex = 0;
+                                ui.quickView = QuickView::Network;
+                            }
+                            break;
+                    }
+                    break;
+                default: break;
+            }
+            return;
+        }
+
+        // 5. Emulator & Core Manager Modal (24 Systems + RP Nova 4:3 Vulkan Presets)
+        if (ui.quickView == QuickView::EmulatorManager) {
+            int totalRows = 2 + static_cast<int>(systems.size());
+            switch (act) {
+                case Action::Up:
+                    ui.emuMgrIndex = (ui.emuMgrIndex - 1 + totalRows) % totalRows;
+                    break;
+                case Action::Down:
+                    ui.emuMgrIndex = (ui.emuMgrIndex + 1) % totalRows;
+                    break;
+                case Action::L1:
+                    ui.emuMgrIndex = std::max(0, ui.emuMgrIndex - 5);
+                    break;
+                case Action::R1:
+                    ui.emuMgrIndex = std::min(totalRows - 1, ui.emuMgrIndex + 5);
+                    break;
+                case Action::Back:
+                case Action::Start:
+                    ui.quickView = QuickView::Main;
+                    break;
+                case Action::Left:
+                case Action::Right:
+                case Action::Confirm: {
+                    int dir = (act == Action::Left) ? -1 : 1;
+                    if (ui.emuMgrIndex == 0) {
+                        int nextScale = ((hw.rpNovaScale - 1 + dir + 4) % 4) + 1;
+                        showToast(ui, hwCtl.setRpNovaScale(hw, nextScale));
+                    } else if (ui.emuMgrIndex == 1) {
+                        if (act == Action::Confirm) {
+                            showToast(ui, hwCtl.applyRpNovaPresets(hw), 3500);
+                        }
+                    } else {
+                        int sysIdx = ui.emuMgrIndex - 2;
+                        if (sysIdx >= 0 && sysIdx < static_cast<int>(systems.size())) {
+                            auto& sys = systems[sysIdx];
+                            if (sys.emulators.size() > 1) {
+                                int sz = static_cast<int>(sys.emulators.size());
+                                sys.selectedEmulatorIdx = (sys.selectedEmulatorIdx + dir + sz) % sz;
+                                const auto& emu = sys.emulators[sys.selectedEmulatorIdx];
+                                scanner.setSystemEmulatorOverride(sys.tag, emu.id);
+                                showToast(ui, sys.shortLogo + " -> " + emu.displayName);
+                            } else {
+                                showToast(ui, sys.shortLogo + ": " + sys.emulators[0].displayName + " (Sole Engine)");
+                            }
+                        }
+                    }
+                    break;
+                }
+                default: break;
+            }
+            return;
+        }
+
+        // 6. ScarabOS OTA Update Detector & Stager Modal
+        if (ui.quickView == QuickView::Updater) {
+            constexpr int kUpdItems = 4;
+            switch (act) {
+                case Action::Up:
+                    ui.updaterIndex = (ui.updaterIndex - 1 + kUpdItems) % kUpdItems;
+                    break;
+                case Action::Down:
+                    ui.updaterIndex = (ui.updaterIndex + 1) % kUpdItems;
+                    break;
+                case Action::Back:
+                case Action::Start:
+                    ui.quickView = QuickView::Main;
+                    break;
+                case Action::Confirm:
+                    switch (ui.updaterIndex) {
+                        case 0:
+                            showToast(ui, hwCtl.checkForUpdates(hw), 3800);
+                            break;
+                        case 1:
+                            if (!hw.update.updateAvailable && hw.update.assetUrl.empty()) {
+                                hwCtl.checkForUpdates(hw);
+                            }
+                            showToast(ui, hwCtl.downloadOtaUpdate(hw), 4500);
+                            break;
+                        case 2:
+                            showToast(ui, hwCtl.triggerReboot(), 3500);
+                            break;
+                        case 3:
+                            hwCtl.pollNetwork(hw);
+                            ui.netMenuIndex = 0;
+                            ui.quickView = QuickView::Network;
+                            break;
+                    }
+                    break;
+                default: break;
+            }
+            return;
+        }
+
+        // 7. Main Quick Menu (16 items, scrollable)
         if (ui.quickView == QuickView::Main) {
-            constexpr int kMenuItems = 14;
+            constexpr int kMenuItems = 16;
             switch (act) {
                 case Action::Up:
                     ui.quickMenuIndex = (ui.quickMenuIndex - 1 + kMenuItems) % kMenuItems;
@@ -451,64 +614,78 @@ int main(int argc, char* argv[]) {
                     switch (ui.quickMenuIndex) {
                         case 0:
                             hwCtl.pollNetwork(hw);
+                            ui.romImpIndex = 0;
+                            ui.quickView = QuickView::RomImporter;
+                            break;
+                        case 1:
+                            ui.emuMgrIndex = 0;
+                            ui.quickView = QuickView::EmulatorManager;
+                            break;
+                        case 2:
+                            ui.updaterIndex = 0;
+                            ui.quickView = QuickView::Updater;
+                            if (hw.update.status == "NOT CHECKED") {
+                                showToast(ui, hwCtl.checkForUpdates(hw), 3400);
+                            }
+                            break;
+                        case 3:
+                            hwCtl.pollNetwork(hw);
                             ui.netMenuIndex = 0;
                             ui.quickView = QuickView::Network;
                             break;
-                        case 1:
+                        case 4:
                             ui.rgbMenuIndex = 0;
                             ui.quickView = QuickView::RgbLights;
                             break;
-                        case 2:
+                        case 5:
                             ui.ctrlLive.leftTrail.clear();
                             ui.ctrlLive.rightTrail.clear();
                             ui.ctrlLive.testedMask = 0;
                             ui.ctrlLive.totalButtonsTested = 0;
                             ui.quickView = QuickView::ControllerTest;
                             break;
-                        case 3: {
+                        case 6: {
                             int p = (static_cast<int>(hw.powerProfile) + dir + 4) % 4;
                             showToast(ui, hwCtl.setPowerProfile(hw, static_cast<PowerProfile>(p)));
                             break;
                         }
-                        case 4:
+                        case 7:
                             showToast(ui, hwCtl.setRefreshRate(hw, hw.refreshHz == 120 ? 60 : 120));
                             break;
-                        case 5: {
+                        case 8: {
                             int f = (static_cast<int>(hw.fanProfile) + dir + 4) % 4;
                             showToast(ui, hwCtl.setFanProfile(hw, static_cast<FanProfile>(f)));
                             break;
                         }
-                        case 6:
+                        case 9:
                             showToast(ui, hwCtl.adjustBrightness(hw, dir * 10));
                             break;
-                        case 7:
+                        case 10:
                             showToast(ui, hwCtl.adjustVolume(hw, dir * 10));
                             break;
-                        case 8:
-                            cycleSystemEmulator(dir);
-                            break;
-                        case 9:
+                        case 11:
                             hw.amoledPureBlack = !hw.amoledPureBlack;
                             showToast(ui, hw.amoledPureBlack ? "AMOLED Pure Black #000000 Enabled" : "AMOLED Ambient Glow Enabled");
                             break;
-                        case 10:
+                        case 12:
                             ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
+                            ui.demoModeActive = (ui.totalScannedRoms == 0);
                             rebuildActiveGames();
                             showToast(ui, "Scan Complete: " + std::to_string(ui.totalScannedRoms) + " ROMs linked");
                             break;
-                        case 11:
+                        case 13:
                             if (act == Action::Confirm) {
                                 showToast(ui, hwCtl.switchToEmulationStation());
                                 running = false;
                             }
                             break;
-                        case 12:
+                        case 14:
                             if (act == Action::Confirm) {
                                 showToast(ui, hwCtl.triggerSleep());
                                 ui.quickView = QuickView::None;
                             }
                             break;
-                        case 13:
+                        case 15:
                             if (act == Action::Left) showToast(ui, hwCtl.triggerReboot());
                             else if (act == Action::Right) showToast(ui, hwCtl.triggerShutdown());
                             break;

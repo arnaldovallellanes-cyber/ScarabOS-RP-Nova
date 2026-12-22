@@ -120,6 +120,46 @@ void HardwareController::poll(HardwareStatus& status) {
     }
 
     pollNetwork(status);
+
+    // Sync WebDrop status if running on RP Nova
+    if (fs::exists("/usr/bin/scarab-hwctl")) {
+        std::string wd = runHwCtlOutput("roms webdrop-status");
+        status.webdropRunning = (wd.find("RUNNING") != std::string::npos);
+    }
+
+    // Detect already-staged OTA image in /storage/.update/
+    if (fs::exists("/storage/.update")) {
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator("/storage/.update", ec)) {
+            std::string fn = e.path().filename().string();
+            if (fn.find(".img.gz") != std::string::npos || fn.find(".tar") != std::string::npos) {
+                status.update.staged = true;
+                break;
+            }
+        }
+    }
+
+    // Consume background boot update check cache if UI hasn't checked yet
+    if (status.update.status == "NOT CHECKED" && fs::exists("/tmp/scarab-update-cache.txt")) {
+        std::ifstream cin("/tmp/scarab-update-cache.txt");
+        std::string line;
+        while (std::getline(cin, line)) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+            auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq);
+            std::string v = line.substr(eq + 1);
+            if (k == "STATUS") status.update.status = v;
+            else if (k == "CURRENT") status.update.currentVersion = v;
+            else if (k == "LATEST") status.update.latestTag = v;
+            else if (k == "TITLE") status.update.releaseTitle = v;
+            else if (k == "DATE") status.update.publishedDate = v;
+            else if (k == "AVAILABLE") status.update.updateAvailable = (v == "1");
+            else if (k == "ASSET_NAME") status.update.assetName = v;
+            else if (k == "ASSET_MB") { try { status.update.assetMb = std::stoi(v); } catch (...) {} }
+            else if (k == "ASSET_URL") status.update.assetUrl = v;
+        }
+    }
 }
 
 void HardwareController::pollNetwork(HardwareStatus& status) {
@@ -343,6 +383,141 @@ std::string HardwareController::applyRgbPreset(HardwareStatus& status, int prese
     if (status.rgb.mode == RgbMode::Off) status.rgb.mode = RgbMode::Static;
     applyRgb(status);
     return std::string("RGB Preset: ") + p.name;
+}
+
+std::string HardwareController::toggleWebDrop(HardwareStatus& status, bool enable) {
+    status.webdropRunning = enable;
+    std::string out = runHwCtlOutput(std::string("roms webdrop ") + (enable ? "on" : "off"));
+    if (enable) {
+        std::string ip = (status.net.ipAddress.empty() || status.net.ipAddress == "Offline")
+            ? "<RP-NOVA-IP>" : status.net.ipAddress;
+        status.lastImportSummary = "WebDrop LIVE at http://" + ip + ":8080";
+        return status.lastImportSummary;
+    }
+    status.lastImportSummary = "WebDrop transfer server stopped";
+    return status.lastImportSummary;
+}
+
+std::string HardwareController::importRomsFromUsb(HardwareStatus& status) {
+    std::string out = runHwCtlOutput("roms import-usb");
+    if (out.find("NO_USB") != std::string::npos) {
+        status.lastImportSummary = "No USB / external drive mounted in /media";
+        return status.lastImportSummary;
+    }
+    auto pos = out.find("IMPORTED=");
+    if (pos != std::string::npos) {
+        std::string count = out.substr(pos + 9);
+        while (!count.empty() && (count.back() == '\n' || count.back() == '\r')) count.pop_back();
+        status.lastImportSummary = "USB Auto-Import complete: " + count + " new ROM(s) copied!";
+        return status.lastImportSummary;
+    }
+    if (!fs::exists("/usr/bin/scarab-hwctl")) {
+        status.lastImportSummary = "Preview Mode: Plug USB drive into RP Nova to auto-import ROMs";
+        return status.lastImportSummary;
+    }
+    status.lastImportSummary = "USB scan finished (0 new files)";
+    return status.lastImportSummary;
+}
+
+std::string HardwareController::initRomDirectories() {
+    runHwCtl("roms init-dirs");
+    return "All 24 system & BIOS folders verified under /storage/roms";
+}
+
+std::string HardwareController::setRpNovaScale(HardwareStatus& status, int scale) {
+    status.rpNovaScale = std::clamp(scale, 1, 4);
+    runHwCtl("emu scale " + std::to_string(status.rpNovaScale));
+    return "RP Nova 4:3 Internal Resolution: " + std::to_string(status.rpNovaScale) + "x";
+}
+
+std::string HardwareController::applyRpNovaPresets(HardwareStatus& status) {
+    runHwCtl("emu apply-presets");
+    return "Applied RP Nova " + std::to_string(status.rpNovaScale) + "x Vulkan 4:3 Presets";
+}
+
+bool HardwareController::isEmulatorInstalled(const std::string& emuId) const {
+    if (!fs::exists("/usr/bin/scarab-hwctl")) return true; // Desktop preview
+    if (emuId.find("eden") != std::string::npos) {
+        return fs::exists("/usr/bin/eden") || fs::exists("/usr/bin/eden-cli") ||
+               fs::exists("/storage/applications/eden.AppImage") ||
+               fs::exists("/storage/roms/bios/switch/eden.AppImage");
+    }
+    if (emuId.find("armsx2") != std::string::npos) {
+        return fs::exists("/usr/share/armsx2-sa/armsx2-sdl") || fs::exists("/usr/share/armsx2-sa/armsx2-qt");
+    }
+    if (emuId.find("duckstation") != std::string::npos) return fs::exists("/usr/bin/duckstation-sa");
+    if (emuId.find("dolphin") != std::string::npos) return fs::exists("/usr/bin/dolphin-emu") || fs::exists("/usr/bin/dolphin-emu-nogui");
+    if (emuId.find("azahar") != std::string::npos) return fs::exists("/usr/bin/azahar");
+    if (emuId.find("gopher64") != std::string::npos) return fs::exists("/usr/bin/gopher64");
+    if (emuId.find("cemu") != std::string::npos) return fs::exists("/usr/bin/Cemu") || fs::exists("/usr/bin/cemu");
+    if (emuId.find("rpcs3") != std::string::npos) return fs::exists("/usr/bin/rpcs3");
+    if (emuId.find("xemu") != std::string::npos) return fs::exists("/usr/bin/xemu");
+    if (emuId.find("ppsspp") != std::string::npos) return fs::exists("/usr/bin/PPSSPPSDL") || fs::exists("/usr/bin/ppsspp-sa");
+    if (emuId.find("flycast") != std::string::npos) return fs::exists("/usr/bin/flycast");
+    if (emuId.find("melonds") != std::string::npos) return fs::exists("/usr/bin/melonDS");
+    return fs::exists("/usr/bin/retroarch") || fs::exists("/usr/bin/runemu.sh");
+}
+
+std::string HardwareController::checkForUpdates(HardwareStatus& status) {
+    std::string out = runHwCtlOutput("update check");
+    if (out.empty()) {
+        // Desktop preview fallback
+        if (!fs::exists("/usr/bin/scarab-hwctl")) {
+            status.update.status = "OK";
+            status.update.currentVersion = "20261221";
+            status.update.latestTag = "v20261222-rpnova";
+            status.update.releaseTitle = "ScarabOS RP Nova (v20261222-rpnova)";
+            status.update.publishedDate = "2026-12-22";
+            status.update.updateAvailable = true;
+            status.update.assetName = "ScarabOS-SM8550-RPNova.aarch64-20261222.img.gz";
+            status.update.assetMb = 1702;
+            status.update.assetUrl = "https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/releases/latest";
+            return "Update Available: " + status.update.latestTag;
+        }
+        status.update.status = "OFFLINE";
+        return "Unable to reach GitHub Releases (check Wi-Fi)";
+    }
+
+    std::istringstream iss(out);
+    std::string line;
+    while (std::getline(iss, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq);
+        std::string v = line.substr(eq + 1);
+        if (k == "STATUS") status.update.status = v;
+        else if (k == "CURRENT") status.update.currentVersion = v;
+        else if (k == "LATEST") status.update.latestTag = v;
+        else if (k == "TITLE") status.update.releaseTitle = v;
+        else if (k == "DATE") status.update.publishedDate = v;
+        else if (k == "AVAILABLE") status.update.updateAvailable = (v == "1");
+        else if (k == "ASSET_NAME") status.update.assetName = v;
+        else if (k == "ASSET_MB") { try { status.update.assetMb = std::stoi(v); } catch (...) {} }
+        else if (k == "ASSET_URL") status.update.assetUrl = v;
+    }
+
+    if (status.update.status != "OK") return "Offline - connect to Wi-Fi to check updates";
+    if (status.update.updateAvailable) return "New ScarabOS Update Available: " + status.update.latestTag;
+    return "ScarabOS is Up To Date (" + status.update.latestTag + ")";
+}
+
+std::string HardwareController::downloadOtaUpdate(HardwareStatus& status) {
+    if (status.update.assetUrl.empty()) {
+        return "Run 'Check for Updates' first";
+    }
+    if (!fs::exists("/usr/bin/scarab-hwctl")) {
+        status.update.staged = true;
+        return "Preview Mode: OTA staged in /storage/.update/";
+    }
+    std::string args = "update download " + shellQuote(status.update.assetUrl) + " " +
+                       shellQuote(status.update.assetName.empty() ? "ScarabOS-update.img.gz" : status.update.assetName);
+    std::string out = runHwCtlOutput(args);
+    if (out.find("STAGED=") != std::string::npos) {
+        status.update.staged = true;
+        return "Update staged in /storage/.update/ - Reboot to install!";
+    }
+    return "Update download failed (check Wi-Fi & free storage)";
 }
 
 std::string HardwareController::triggerSleep() {

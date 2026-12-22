@@ -76,7 +76,10 @@ enum class QuickView {
     Network,
     WifiKeyboard,
     RgbLights,
-    ControllerTest
+    ControllerTest,
+    RomImporter,
+    EmulatorManager,
+    Updater
 };
 
 enum class PowerProfile {
@@ -150,6 +153,19 @@ struct ControllerLiveState {
     std::vector<StickPoint> rightTrail;
 };
 
+struct UpdateState {
+    std::string status = "NOT CHECKED";
+    std::string currentVersion = "20261221";
+    std::string latestTag;
+    std::string releaseTitle;
+    std::string publishedDate;
+    bool updateAvailable = false;
+    std::string assetName;
+    int assetMb = 0;
+    std::string assetUrl;
+    bool staged = false;
+};
+
 struct HardwareStatus {
     std::string deviceModel = "Retroid Pocket Nova";
     std::string socName = "QCS8550 | Adreno 740";
@@ -164,6 +180,10 @@ struct HardwareStatus {
     FanProfile fanProfile = FanProfile::Auto;
     NetworkState net;
     RgbState rgb;
+    UpdateState update;
+    bool webdropRunning = false;
+    std::string lastImportSummary = "Insert USB drive or enable WebDrop";
+    int rpNovaScale = 3; // 1x..4x (3x = 960p native 4:3)
     bool gamepadConnected = true;
     bool amoledPureBlack = true;
 };

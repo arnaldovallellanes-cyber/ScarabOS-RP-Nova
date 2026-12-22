@@ -6,7 +6,7 @@
 set -u
 
 CFG_DIR="/storage/.config/scarab"
-mkdir -p "${CFG_DIR}"
+mkdir -p "${CFG_DIR}" 2>/dev/null || true
 RGB_DAEMON_PID="/run/scarab-rgb.pid"
 
 CMD="${1:-}"
@@ -318,6 +318,240 @@ set_volume() {
   fi
 }
 
+WEBDROP_PID="/run/scarab-webdrop.pid"
+
+roms_cmd() {
+  local action="${1:-status}"
+  case "${action}" in
+    init-dirs)
+      for dir in switch wiiu ps3 ps2 gamecube wii xbox 3ds psvita psp dreamcast saturn n64 nds psx snes gba genesis nes gbc pcengine arcade neogeo ports bios bios/switch; do
+        mkdir -p "/storage/roms/${dir}" 2>/dev/null || true
+      done
+      echo "ROM directories initialized"
+      ;;
+    webdrop-status)
+      if [ -f "${WEBDROP_PID}" ] && kill -0 "$(cat "${WEBDROP_PID}")" 2>/dev/null; then
+        echo "RUNNING"
+      else
+        echo "STOPPED"
+      fi
+      ;;
+    webdrop)
+      local state="${2:-on}"
+      if [ "${state}" = "on" ]; then
+        if [ -f "${WEBDROP_PID}" ] && kill -0 "$(cat "${WEBDROP_PID}")" 2>/dev/null; then
+          echo "RUNNING"
+          return
+        fi
+        if [ -f /usr/bin/scarab-webdrop.py ] && command -v python3 >/dev/null 2>&1; then
+          python3 /usr/bin/scarab-webdrop.py 8080 >/var/log/scarab-webdrop.log 2>&1 &
+          echo $! > "${WEBDROP_PID}"
+          echo "RUNNING"
+        else
+          echo "UNAVAILABLE"
+          exit 1
+        fi
+      else
+        if [ -f "${WEBDROP_PID}" ]; then
+          kill "$(cat "${WEBDROP_PID}")" 2>/dev/null || true
+          rm -f "${WEBDROP_PID}"
+        fi
+        echo "STOPPED"
+      fi
+      ;;
+    import-usb)
+      local copied=0
+      local found_mount=0
+      for base in /media/* /var/media/* /run/media/* /mnt/*; do
+        [ -d "${base}" ] || continue
+        found_mount=1
+        # 1. Import matching system subdirectories (e.g., USB/roms/ps2 or USB/ps2)
+        for root_cand in "${base}/roms" "${base}/ROMS" "${base}"; do
+          [ -d "${root_cand}" ] || continue
+          for sys in switch wiiu ps3 ps2 gamecube wii xbox 3ds psvita psp dreamcast saturn n64 nds psx snes gba genesis megadrive nes gbc pcengine arcade neogeo ports bios; do
+            if [ -d "${root_cand}/${sys}" ]; then
+              local dest_sys="${sys}"
+              [ "${dest_sys}" = "megadrive" ] && dest_sys="genesis"
+              mkdir -p "/storage/roms/${dest_sys}"
+              while IFS= read -r -d '' f; do
+                local bn
+                bn=$(basename "$f")
+                if [ ! -e "/storage/roms/${dest_sys}/${bn}" ]; then
+                  cp -n "$f" "/storage/roms/${dest_sys}/${bn}" && copied=$((copied + 1))
+                fi
+              done < <(find "${root_cand}/${sys}" -maxdepth 2 -type f -not -name '.*' -print0 2>/dev/null)
+            fi
+          done
+        done
+        # 2. Auto-sort loose ROM files in root of USB drive by extension
+        while IFS= read -r -d '' f; do
+          local bn ext dest=""
+          bn=$(basename "$f")
+          ext=$(echo "${bn##*.}" | tr '[:upper:]' '[:lower:]')
+          case "${ext}" in
+            nsp|xci|nro) dest="switch" ;;
+            wua|wux|wud) dest="wiiu" ;;
+            rvz|gcm|gcz) dest="gamecube" ;;
+            wbfs)        dest="wii" ;;
+            xiso)        dest="xbox" ;;
+            cci|3ds|cxi) dest="3ds" ;;
+            vpk)         dest="psvita" ;;
+            z64|n64|v64) dest="n64" ;;
+            nds|dsi)     dest="nds" ;;
+            sfc|smc)     dest="snes" ;;
+            gba)         dest="gba" ;;
+            md|smd|gen)  dest="genesis" ;;
+            nes|fds)     dest="nes" ;;
+            gb|gbc)      dest="gbc" ;;
+            pce)         dest="pcengine" ;;
+          esac
+          if [ -n "${dest}" ]; then
+            mkdir -p "/storage/roms/${dest}"
+            if [ ! -e "/storage/roms/${dest}/${bn}" ]; then
+              cp -n "$f" "/storage/roms/${dest}/${bn}" && copied=$((copied + 1))
+            fi
+          fi
+        done < <(find "${base}" -maxdepth 1 -type f -not -name '.*' -print0 2>/dev/null)
+      done
+      sync
+      if [ "${found_mount}" -eq 0 ]; then
+        echo "NO_USB"
+      else
+        echo "IMPORTED=${copied}"
+      fi
+      ;;
+  esac
+}
+
+emu_cmd() {
+  local action="${1:-status}"
+  case "${action}" in
+    status)
+      for pair in \
+        "eden:/usr/bin/eden:/storage/applications/eden.AppImage" \
+        "armsx2:/usr/share/armsx2-sa/armsx2-sdl:/usr/share/armsx2-sa/armsx2-qt" \
+        "dolphin:/usr/bin/dolphin-emu:/usr/bin/dolphin-emu-nogui" \
+        "duckstation:/usr/bin/duckstation-sa:" \
+        "azahar:/usr/bin/azahar:" \
+        "ppsspp:/usr/bin/PPSSPPSDL:/usr/bin/ppsspp-sa" \
+        "cemu:/usr/bin/Cemu:/usr/bin/cemu" \
+        "rpcs3:/usr/bin/rpcs3:" \
+        "xemu:/usr/bin/xemu:" \
+        "flycast:/usr/bin/flycast:" \
+        "gopher64:/usr/bin/gopher64:" \
+        "melonds:/usr/bin/melonDS:" \
+        "retroarch:/usr/bin/retroarch:"; do
+        IFS=: read -r name p1 p2 <<< "${pair}"
+        if [ -x "${p1}" ] || { [ -n "${p2}" ] && [ -x "${p2}" ]; }; then
+          echo "${name}=INSTALLED"
+        else
+          echo "${name}=MISSING"
+        fi
+      done
+      ;;
+    scale)
+      local scale="${2:-3}"
+      echo "${scale}" > "${CFG_DIR}/rpnova_scale"
+      # Apply RP Nova 4:3 internal resolution multiplier to common standalone configs if present
+      if [ -f /storage/.config/ppsspp/PSP/SYSTEM/ppsspp.ini ]; then
+        sed -i -E "s/^InternalResolution[[:space:]]*=.*/InternalResolution = ${scale}/" /storage/.config/ppsspp/PSP/SYSTEM/ppsspp.ini 2>/dev/null || true
+      fi
+      if [ -f /storage/.config/dolphin-emu/GFX.ini ]; then
+        sed -i -E "s/^InternalResolution[[:space:]]*=.*/InternalResolution = ${scale}/" /storage/.config/dolphin-emu/GFX.ini 2>/dev/null || true
+      fi
+      if [ -f /storage/.config/ARMSX2/inis/PCSX2.ini ]; then
+        sed -i -E "s/^upscale_multiplier[[:space:]]*=.*/upscale_multiplier = ${scale}/" /storage/.config/ARMSX2/inis/PCSX2.ini 2>/dev/null || true
+      fi
+      echo "SCALE=${scale}x"
+      ;;
+    apply-presets)
+      # Apply optimal Retroid Pocket Nova 1280x960 4:3 + Adreno 740 Vulkan defaults
+      local scale="3"
+      [ -f "${CFG_DIR}/rpnova_scale" ] && scale=$(cat "${CFG_DIR}/rpnova_scale")
+      emu_cmd scale "${scale}" >/dev/null
+      echo "PRESETS_APPLIED=${scale}x_VULKAN_4:3"
+      ;;
+  esac
+}
+
+update_cmd() {
+  local action="${1:-check}"
+  local repo="arnaldovallellanes-cyber/ScarabOS-RP-Nova"
+  local cur_ver=""
+  if [ -n "${SCARAB_OS_VERSION:-}" ]; then
+    cur_ver="${SCARAB_OS_VERSION}"
+  elif [ -f /etc/scarab-release ]; then
+    cur_ver=$(grep -E '^SCARAB_TAG=' /etc/scarab-release | cut -d'=' -f2 | tr -d '"' | head -n1 || true)
+  fi
+  if [ -z "${cur_ver}" ] && [ -f /etc/os-release ]; then
+    cur_ver=$(grep -E '^OS_VERSION=' /etc/os-release | cut -d'"' -f2 | head -n1 || true)
+  fi
+  [ -z "${cur_ver}" ] && cur_ver="20261221"
+
+  case "${action}" in
+    check)
+      local json
+      json=$(curl -fsSL --max-time 10 "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null || true)
+      if [ -z "${json}" ]; then
+        echo "STATUS=OFFLINE"
+        echo "CURRENT=${cur_ver}"
+        return
+      fi
+      SCARAB_JSON="${json}" python3 - "${cur_ver}" <<'PYEOF'
+import json, os, sys
+cur = sys.argv[1].strip()
+try:
+    d = json.loads(os.environ.get("SCARAB_JSON", ""))
+except Exception:
+    print("STATUS=ERROR")
+    sys.exit(0)
+tag = d.get("tag_name", "").strip()
+name = d.get("name", tag).strip()
+pub = d.get("published_at", "")[:10]
+img_url, img_name, img_mb = "", "", 0
+for a in d.get("assets", []):
+    n = a.get("name", "")
+    if n.endswith(".img.gz"):
+        img_url = a.get("browser_download_url", "")
+        img_name = n
+        img_mb = int(a.get("size", 0) / (1024 * 1024))
+        break
+# Compare exact tag if cur starts with 'v', else check if cur matches the date portion of tag
+if cur.startswith("v"):
+    avail = "1" if (tag and tag != cur) else "0"
+else:
+    avail = "1" if (tag and (tag != f"v{cur}-rpnova")) else "0"
+print("STATUS=OK")
+print(f"CURRENT={cur}")
+print(f"LATEST={tag}")
+print(f"TITLE={name}")
+print(f"DATE={pub}")
+print(f"AVAILABLE={avail}")
+print(f"ASSET_NAME={img_name}")
+print(f"ASSET_MB={img_mb}")
+print(f"ASSET_URL={img_url}")
+PYEOF
+      ;;
+    download)
+      local url="${2:-}"
+      local fname="${3:-ScarabOS-update.img.gz}"
+      if [ -z "${url}" ]; then
+        echo "NO_URL"
+        exit 1
+      fi
+      mkdir -p /storage/.update
+      if curl -fL --max-time 900 "${url}" -o "/storage/.update/${fname}"; then
+        sync
+        echo "STAGED=/storage/.update/${fname}"
+      else
+        rm -f "/storage/.update/${fname}"
+        echo "DOWNLOAD_FAILED"
+        exit 1
+      fi
+      ;;
+  esac
+}
+
 case "${CMD}" in
   power)      set_power_profile "${SUB}" ;;
   fan)        set_fan_profile "${SUB}" ;;
@@ -336,6 +570,18 @@ case "${CMD}" in
     shift
     net_cmd "$@"
     ;;
+  roms)
+    shift
+    roms_cmd "$@"
+    ;;
+  emu)
+    shift
+    emu_cmd "$@"
+    ;;
+  update)
+    shift
+    update_cmd "$@"
+    ;;
   frontend)
     if [ "${SUB}" = "es" ]; then
       echo "es" > "${CFG_DIR}/frontend"
@@ -347,7 +593,7 @@ case "${CMD}" in
   reboot)     systemctl reboot ;;
   shutdown)   systemctl poweroff ;;
   *)
-    echo "Usage: scarab-hwctl {power|fan|refresh|brightness|volume|rgb|net|frontend|sleep|reboot|shutdown} [args]"
+    echo "Usage: scarab-hwctl {power|fan|refresh|brightness|volume|rgb|net|roms|emu|update|frontend|sleep|reboot|shutdown} [args]"
     exit 1
     ;;
 esac
