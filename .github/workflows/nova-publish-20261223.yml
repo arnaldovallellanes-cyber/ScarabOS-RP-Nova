@@ -1,11 +1,11 @@
-name: Inspect Nova lighting
+name: Publish Nova RGB revision 2
 on:
   pull_request:
     branches: [fix/scarab-stability-2.0.1]
 permissions:
   actions: read
-  contents: read
-concurrency: nova-led-archive-inspection
+  contents: write
+concurrency: scarab-release-rgb-20261223
 jobs:
   publish:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/nova-20261223-ota' && github.repository == 'arnaldovallellanes-cyber/ScarabOS-RP-Nova'
@@ -13,26 +13,86 @@ jobs:
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
+      tag: v20261223.2-rpnova
+      build: 591bda7b629f376c7c26a125d3302b1b4f23f4c6
+      name: ScarabOS-ROCKNIX-SM8550-RPNova.aarch64-v20261223.2-rpnova
     steps:
+      - name: Check release channel and source
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases" > releases.json
+          jq -e --arg t "$tag" 'all(.[]; .tag_name != $t)' releases.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name | grep -Fx v20261223-rpnova
+          for id in 51341523235 51341523225; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .conclusion | grep -x success
+          done
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools
       - uses: actions/download-artifact@v4
         with:
-          run-id: 51337462138
           github-token: ${{ github.token }}
+          run-id: 51341523235
+          name: ScarabOS-Nova-microSD
+          path: image
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51341523235
           name: ScarabOS-Nova-update-test
           path: update
-      - run: |
-          set -eu
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq device-tree-compiler squashfs-tools
-      - run: |
-          set -eu
-          echo "da8f8e4edf66f4a8fdc32a3320f473cc0b94ba43a65857a8378ea0d961354723  $(echo update/*.tar)" | sha256sum -c -
-          tar -xf update/*.tar --strip-components=1
-      - run: |
-          set -eu
-          unsquashfs -no-progress -d root target/SYSTEM usr/lib/autostart usr/share/bootloader usr/lib/modules usr/bin/ledcontrol
-          cat "root/usr/lib/autostart/quirks/devices/Retroid Pocket Nova/bin/ledcontrol"
-          dtc -q -q -q -I dtb -O dts $(find root -name '*rpnova*.dtb' | head -1) > nova.dts
-          grep -A19 'led-controller@3c' nova.dts
-          grep -E 'multi-led|rgb:|leds-group|leds-class|leds-cluster|leds-multi|aw20|aw21|aw95' nova.dts || true
-          find root/usr/lib/modules -iname '*led*' | head -90
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: release-code
+          sparse-checkout: |
+            tools
+      - name: Verify exact archives and boot partition
+        run: |
+          set -euo pipefail
+          mkdir dist target
+          test -d image && test -d update
+          for meta in image/commit.txt update/commit.txt; do grep -Fx "$build" "$meta"; done
+          mv image/ScarabOS-*.img.gz "dist/$name.img.gz"
+          mv "update/$name.tar" dist/
+          cd dist
+          echo "42312352bbe6577df8e39f069cdefbddfb275b59778b0153ef0aed8607a295e5  $name.img.gz" > "$name.img.gz.sha256"
+          echo "789d8ef711594a089e34dcad159de71a2f8f5d1ef5396c98adc2d5e2a742163b  $name.tar" > "$name.tar.sha256"
+          cp ../release-code/tools/ScarabOS-OTA-20261223-2.sh .
+          echo "e1b19d92a709bb0282835449fe74b007fef299d86a00d3de2ab422c12d741ca4  ScarabOS-OTA-20261223-2.sh" > ScarabOS-OTA-20261223-2.sh.sha256
+          bash -n ScarabOS-OTA-20261223-2.sh
+          grep -F '789d8ef711594a089e34dcad159de71a2f8f5d1ef5396c98adc2d5e2a742163b --stage' ScarabOS-OTA-20261223-2.sh
+          sha256sum -c *.sha256
+          cd ..
+          gzip -dc "dist/$name.img.gz" > disk.img
+          for f in KERNEL SYSTEM; do
+            mcopy -i disk.img@@16777216 "::$f" "target/$f"
+            mcopy -i disk.img@@16777216 "::$f.md5" "target/$f.md5"
+            cat "target/$f.md5"
+            md5sum -c "target/$f.md5"
+            tar -xOf "dist/$name.tar" "$name/target/$f" | cmp - "target/$f"
+          done
+      - name: Upload in draft and verify GitHub digests before publishing
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          cat > notes.md <<'EOF'
+          ScarabOS Neon Flow for Retroid Pocket Nova (SM8550), microSD only. Hardware testing is pending. Back up your card before testing. Use only with the matching ROCKNIX 20261202 kernel base. Never flash internal storage or ABL for this update.
+
+          Includes the new Nova RGB driver, X red/blue test, Back input, font sizes, system and emulator visibility, shared ROM folder scan and early Scarab splash. Physical validation pending.
+
+          From v20261223 the release menu only checks versions. For a one-time wireless update, back up first, allow 4 GiB free on /storage and connect power. Send only ScarabOS-OTA-20261223-2.sh from this release to PortMaster (.sh) using WebDrop on a trusted LAN. Turn WebDrop off, rescan and launch the script from Ports. It downloads the pinned .tar, checks integrity, model, version, mounted storage and kernel, then stages it for your next manual restart. The screen may stay blank while downloading. Do not interrupt or reboot on error. See /storage/.config/scarab/ota-20261223-2.log for the result. Full .img.gz is for fresh cards. Do not stage two archives.
+
+          [Read-only Nova verifier](https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/blob/591bda7b629f376c7c26a125d3302b1b4f23f4c6/tools/verify-nova-update.py) · [Build](https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/actions/runs/51341523235)
+          EOF
+          gh release create "$tag" -R "$repo" --draft --target "$build" --title "ScarabOS Neon Flow · RP Nova · 2026-12-23.2" --notes-file notes.md dist/*
+          gh api "repos/$repo/releases" | jq --arg t "$tag" '.[]|select(.tag_name==$t)' > draft.json
+          jq -e '.draft and (.assets|length==6)' draft.json
+          for file in dist/*; do
+            sum=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg n "$(basename "$file")" --arg d "sha256:$sum" 'any(.assets[]; .name==$n and .digest==$d)' draft.json
+          done
+          gh release edit "$tag" -R "$repo" --draft=false --latest
+          gh api "repos/$repo/releases/latest" > latest.json
+          jq -e --arg t "$tag" --arg n "$name.img.gz" '.tag_name==$t and (.assets|map(select(.name|endswith(".img.gz")))|map(.name)==[$n])' latest.json
+          jq -r '.html_url, .assets[].browser_download_url' latest.json
