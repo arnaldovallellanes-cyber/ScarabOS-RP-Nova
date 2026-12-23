@@ -22,6 +22,11 @@ def check(current="20261222", release=tag, name=image, checksum=True, **extra):
     return dict(line.split("=", 1) for line in output.splitlines())
 
 
+rev = "v20261223.1-rpnova"
+rev_image = "ScarabOS-ROCKNIX-SM8550-RPNova.aarch64-" + rev + ".img.gz"
+assert check(current=tag, release=rev, name=rev_image)["AVAILABLE"] == "1"
+assert check(current=rev, release=rev, name=rev_image)["AVAILABLE"] == "0"
+assert check(current=rev)["AVAILABLE"] == "0"
 assert check()["AVAILABLE"] == "1"
 assert check(name=image.replace(tag, "20261223"))["AVAILABLE"] == "1"
 assert check(current=tag)["AVAILABLE"] == "0"

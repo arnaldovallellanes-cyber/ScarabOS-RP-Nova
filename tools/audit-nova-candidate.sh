@@ -37,6 +37,9 @@ cmp mounts <(printf '%s\n' "-o remount,rw $tmp/fake" "-o remount,ro $tmp/fake")
 for n in oemsplash-960.png oemsplash.png; do cmp "fake/$n" root/usr/share/scarab/scarab-splash.png; done
 grep -Fx 'unchanged' fake/openabl/marker
 cmp fake/loader/entries/rocknix.conf <(printf 'title      ScarabOS (RP Nova)\nlinux /KERNEL\noptions boot=LABEL=ROCKNIX quiet\n')
+cmp fake/post-sysroot.sh "$tools/scarab-post-sysroot.sh"
+qemu-aarch64 root/usr/bin/scarab-splash --test root/usr/share/scarab/scarab-splash.png > frame.raw
+test "$(stat -c %s frame.raw)" = 4915200
 echo "Boot artwork hook passed in isolated fixture"
 # Execute the packaged release parser with an offline fixture. No networking,
 # installation, writing to the device or pretending this is a published tag.
@@ -49,7 +52,7 @@ archive = Path(sys.argv[1])
 tag = Path("root/etc/scarab-release").read_text().split('"')[1]
 stamp = tag[1:9]
 older = (datetime.strptime(stamp, "%Y%m%d") - timedelta(days=1)).strftime("%Y%m%d")
-image = archive.stem.replace("-ROCKNIX-", "-") + ".img.gz"
+image = archive.stem + ".img.gz"
 assets = [{"name": f, "size": 1} for f in (image, image+".sha256", archive.name, archive.name+".sha256")]
 parser = Path("root/usr/bin/scarab-hwctl").read_text().split("<<'PYEOF'\n")[-1].split("\nPYEOF")[0]
 for current, files, expected in [(older, assets, "AVAILABLE=1"), (tag, assets, "AVAILABLE=0"),
@@ -93,7 +96,9 @@ def streams():
 for blob in streams():
     if b"070701" not in blob or b"UPDATE_TAR=" not in blob:
         continue
-    print("Found embedded updater")
+    if b". /flash/post-sysroot.sh" not in blob or b"load_splash()" not in blob:
+        raise SystemExit("Missing project boot hook")
+    print("Found embedded updater and post-sysroot splash hook")
     for line in re.findall(rb"[\x20-\x7e]{5,240}", blob):
         if any(token in line for token in [b"oemsplash", b"rocknix-splash", b"grep ROCKNIX",
                                            b"UPDATE_KERNEL=", b"UPDATE_SYSTEM=", b"*/target",
@@ -101,7 +106,7 @@ for blob in streams():
             print("boot:", line.decode())
     break
 else:
-    print("No readable embedded updater found. Check on hardware.")
+    raise SystemExit("No readable embedded updater found")
 PY
 # Use the actual ARM64 dynamic linker in SYSTEM. Never mount a block device.
 loader=$(find "$tmp/root" -type f -name 'ld-linux-aarch64.so.1' | head -1)

@@ -37,6 +37,16 @@ int main() {
         SDL_Delay(600);
         press(SDLK_y);
         press(SDLK_r);
+        press(SDLK_m);
+        for (int i = 0; i < 3; ++i) press(SDLK_DOWN);
+        press(SDLK_RETURN);
+        press(SDLK_RIGHT);
+        press(SDLK_DOWN);
+        press(SDLK_RETURN);
+        for (int i = 0; i < 3; ++i) press(SDLK_DOWN);
+        press(SDLK_RETURN);
+        press(SDLK_AC_BACK);
+        SDL_Delay(350);
         press(SDLK_F10);
     });
     int rc = scarab_main(6, argv);
@@ -46,6 +56,9 @@ int main() {
     assert(rc == 0 && saved.find("fav:ports_") != std::string::npos);
     assert(saved.find("=0\n") != std::string::npos);
     assert(saved.find("appearance=black") != std::string::npos);
+    assert(saved.find("fontPercent=110\n") != std::string::npos);
+    assert(saved.find("internalRoms=1\n") != std::string::npos);
+    assert(saved.find("hide:switch=1\n") != std::string::npos);
     assert(saved.find("plays:") == std::string::npos);
     fs::remove_all(root);
     std::cout << "SDL scan, favorite removal and failed launch passed\n";

@@ -43,7 +43,8 @@ class ArchiveTests(unittest.TestCase):
 
     def test_valid(self):
         version, sizes, kernel_sha = api["verify_package"](self.archive, self.make())
-        self.assertEqual(str(version), "2026-12-23")
+        self.assertEqual(str(version[0]), "2026-12-23")
+        assert api["date_id"]("v20261223.1-rpnova") > version
         self.assertEqual(sizes["SYSTEM"], 50004)
 
     def test_corrupt(self):

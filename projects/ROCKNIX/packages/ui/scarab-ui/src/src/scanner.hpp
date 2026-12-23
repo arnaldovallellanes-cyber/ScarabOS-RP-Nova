@@ -8,7 +8,14 @@
 
 namespace scarab {
 
+struct LibraryOptions {
+    int fontPercent = 100;
+    bool internal = false;
+    std::set<std::string> hidden;
+};
+
 struct PersistedState {
+    LibraryOptions options;
     bool pureBlack = false;
     std::set<std::string> favorites, unfavorited;
     std::map<std::string, int> playCounts;
@@ -29,6 +36,10 @@ public:
                 std::map<std::string, std::vector<RomEntry>>& outBySystem,
                 bool includeDemoWhenEmpty = true);
 
+    bool setOptions(const LibraryOptions& options);
+    static std::vector<GameSystem> visibleSystems(const LibraryOptions& options);
+    int internalCount = 0;
+    bool internalAvailable = false;
     bool setPureBlack(bool value);
     bool setFavorite(const std::string& romId, bool value);
     bool incrementPlayCount(const std::string& romId);

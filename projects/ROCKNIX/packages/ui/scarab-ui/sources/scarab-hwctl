@@ -586,20 +586,21 @@ update_cmd() {
 import datetime, json, os, re, sys
 
 def version(value):
-    match = re.fullmatch(r"v([0-9]{8})-rpnova|([0-9]{8})", value)
+    match = re.fullmatch(r"v([0-9]{8})(?:\.([1-9]\d{0,3}))?-rpnova|([0-9]{8})", value)
     if not match:
         raise ValueError("unknown build")
-    return datetime.datetime.strptime(match[1] or match[2], "%Y%m%d").date()
+    return datetime.datetime.strptime(match[1] or match[3], "%Y%m%d").date(), int(match[2] or 0)
 
 cur = sys.argv[1].strip()
 try:
     data = json.loads(os.environ["SCARAB_JSON"])
     tag = data["tag_name"]
-    if not re.fullmatch(r"v[0-9]{8}-rpnova", tag) or data.get("draft") or data.get("prerelease"):
+    if not re.fullmatch(r"v[0-9]{8}(?:\.[1-9]\d{0,3})?-rpnova", tag) or data.get("draft") or data.get("prerelease"):
         raise ValueError("unsupported release")
     newer = version(tag) > version(cur)
-    names = {"ScarabOS-SM8550-RPNova.aarch64-" + stamp + ".img.gz"
-             for stamp in (tag, tag[1:9])}
+    names = {prefix + "SM8550-RPNova.aarch64-" + stamp + ".img.gz"
+             for prefix in ("ScarabOS-", "ScarabOS-ROCKNIX-")
+             for stamp in (tag, tag[1:-7])}
     assets = {a["name"]: a for a in data["assets"] if a.get("size", 0) > 0}
     images = sorted(n for n in names if n in assets and n + ".sha256" in assets)
     if newer and len(images) != 1:

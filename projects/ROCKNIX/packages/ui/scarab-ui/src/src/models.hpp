@@ -79,7 +79,8 @@ enum class QuickView {
     ControllerTest,
     RomImporter,
     EmulatorManager,
-    Updater
+    Updater,
+    LibraryOptions
 };
 
 enum class PowerProfile {
@@ -150,6 +151,7 @@ struct ControllerLiveState {
     bool dpadUp = false, dpadDown = false, dpadLeft = false, dpadRight = false;
     bool btnA = false, btnB = false, btnX = false, btnY = false;
     bool btnL1 = false, btnR1 = false, btnL3 = false, btnR3 = false;
+    bool btnBack = false;
     bool btnSelect = false, btnStart = false, btnHome = false;
     bool btnM1 = false, btnM2 = false;
     float leftX = 0.0f, leftY = 0.0f;

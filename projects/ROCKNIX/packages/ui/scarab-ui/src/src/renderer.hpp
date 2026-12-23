@@ -27,6 +27,9 @@ struct UIState {
     int romImpIndex = 0;
     int emuMgrIndex = 0;
     int updaterIndex = 0;
+    int optionIndex = 0;
+    struct OptionRow { std::string key, label, value; bool engine = false; };
+    std::vector<OptionRow> options;
 
     // On-screen gamepad keyboard for Wi-Fi password entry
     std::string wifiTargetSsid;
@@ -50,7 +53,7 @@ public:
     ScarabRenderer(SDL_Renderer* renderer, int width, int height);
     ~ScarabRenderer();
 
-    bool loadFonts();
+    bool loadFonts(int percent = 100);
     void render(const UIState& ui,
                 const std::vector<GameSystem>& systems,
                 const std::map<std::string, std::vector<RomEntry>>& romsBySystem,

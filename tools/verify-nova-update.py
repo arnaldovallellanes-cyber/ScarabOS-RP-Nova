@@ -17,9 +17,9 @@ def require(ok, reason):
 
 
 def date_id(stamp):
-    match = re.fullmatch(r"(?:v(\d{8})-rpnova|(\d{8}))", stamp)
+    match = re.fullmatch(r"(?:v(\d{8})(?:\.([1-9]\d{0,3}))?-rpnova|(\d{8}))", stamp)
     require(match, "Unsupported version format")
-    return datetime.datetime.strptime(match[1] or match[2], "%Y%m%d").date()
+    return datetime.datetime.strptime(match[1] or match[3], "%Y%m%d").date(), int(match[2] or 0)
 
 
 def verify_package(path, sha):

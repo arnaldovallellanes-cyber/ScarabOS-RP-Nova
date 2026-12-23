@@ -83,7 +83,7 @@ ScarabRenderer::~ScarabRenderer() {
     }
 }
 
-bool ScarabRenderer::loadFonts() {
+bool ScarabRenderer::loadFonts(int percent) {
     // Load high-res anti-aliased Scarab logo PNG if present
     const char* logoCandidates[] = {
         "/usr/share/scarab/scarab-logo.png",
@@ -133,9 +133,10 @@ bool ScarabRenderer::loadFonts() {
     std::vector<unsigned char> data(static_cast<size_t>(size));
     in.read(reinterpret_cast<char*>(data.data()), size);
 
-    fontSmall_ = buildFontAtlas(ren_, data, 15.0f);
-    fontBody_  = buildFontAtlas(ren_, data, 20.0f);
-    fontTitle_ = buildFontAtlas(ren_, data, 28.0f);
+    const float scale = std::clamp(percent, 100, 120) / 100.f;
+    fontSmall_ = buildFontAtlas(ren_, data, 15.0f * scale);
+    fontBody_  = buildFontAtlas(ren_, data, 20.0f * scale);
+    fontTitle_ = buildFontAtlas(ren_, data, 28.0f * (1.f + (scale - 1.f) / 2));
     fontHero_  = buildFontAtlas(ren_, data, 40.0f);
     return fontBody_ && fontBody_->tex != nullptr;
 }
@@ -771,7 +772,7 @@ void ScarabRenderer::drawGameListScreen(const UIState& ui,
 void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, const HardwareStatus& hw) {
     fillRect(0, 0, w_, h_, kPitchBlack, 195);
 
-    int mw = 760, mh = 780;
+    int mw = 910, mh = 780;
     int mx = (w_ - mw) / 2, my = (h_ - mh) / 2;
 
     fillRect(mx, my, mw, mh, {14, 12, 20}, 252);
@@ -792,8 +793,9 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
 
     std::vector<std::pair<std::string, std::string>> items = {
         {"Import ROMs & BIOS (USB / WebDrop)", romSummary},
-        {"Emulator & Core Manager (24 Systems)", std::to_string(hw.rpNovaScale) + "x VULKAN 4:3 >"},
+        {"Emulator & Core Manager", std::to_string(hw.rpNovaScale) + "x VULKAN 4:3 >"},
         {"ScarabOS Releases", updSummary},
+        {"Library & Text Size", ui.options.empty() ? "OPEN" : ui.options.front().value + "  /  CUSTOMIZE >"},
         {"Network, Wi-Fi & Airplane Mode", netSummary},
         {"RGB Joystick Lights Studio", rgbSummary},
         {"Controller Validator & Rumble Test", "TEST STICKS / BUTTONS >"},
@@ -824,8 +826,8 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
         drawBorder(mx + 22, iy, mw - 44, rowH, sel ? 2 : 1, sel ? accent : kBorderDim, sel ? 255 : 140);
 
         if (sel) fillRect(mx + 22, iy, 5, rowH, kMagenta, 255);
-        drawText(fontBody_.get(), items[i].first, mx + 36, iy + 10, kWhite, 255);
         int vw = measureText(fontSmall_.get(), items[i].second);
+        drawTextClipped(fontBody_.get(), items[i].first, mx + 36, iy + 10, mw - vw - 90, kWhite, 255);
         drawText(fontSmall_.get(), items[i].second, mx + mw - vw - 36, iy + 13,
                  sel ? accent : (i == 2 && hw.update.updateAvailable ? kGoldStar : kTextDim), 255);
         iy += rowH + 5;
@@ -1079,7 +1081,7 @@ void ScarabRenderer::drawControllerTestModal(const UIState& ui, const HardwareSt
     const auto& c = ui.ctrlLive;
     drawText(fontTitle_.get(), "RETROID POCKET NOVA // CONTROLLER VALIDATOR", mx + 28, my + 20, kWhite, 255);
     drawText(fontSmall_.get(), "DEVICE: " + c.controllerName + "  |  BUTTONS VERIFIED: " +
-             std::to_string(c.totalButtonsTested) + "/17", mx + 28, my + 54, kCyberCyan, 235);
+             std::to_string(c.totalButtonsTested) + "/18", mx + 28, my + 54, kCyberCyan, 235);
 
     // L2 / R2 Analog Trigger Bars
     auto drawTriggerBar = [&](int x, int y, int bw, const std::string& label, float val, bool shoulderPressed, const std::string& shLabel) {
@@ -1109,9 +1111,11 @@ void ScarabRenderer::drawControllerTestModal(const UIState& ui, const HardwareSt
     int midX = mx + mw / 2;
     drawBtnBox(midX - 180, my + 96, 170, 44, "M1 (F2)", c.btnM1, kGoldStar);
     drawBtnBox(midX + 10,  my + 96, 170, 44, "M2 (F3)", c.btnM2, kGoldStar);
-    drawBtnBox(midX - 180, my + 150, 112, 42, "SELECT", c.btnSelect, kGreenOk);
-    drawBtnBox(midX - 56,  my + 150, 112, 42, "HOME",   c.btnHome,   kGreenOk);
-    drawBtnBox(midX + 68,  my + 150, 112, 42, "START",  c.btnStart,  kGreenOk);
+    drawBtnBox(midX - 194, my + 150, 92, 42, "BACK", c.btnBack,
+               (c.testedMask & (1u << 17)) ? kGreenOk : kCyberCyan);
+    drawBtnBox(midX - 96, my + 150, 92, 42, "SELECT", c.btnSelect, kGreenOk);
+    drawBtnBox(midX + 2,   my + 150, 92, 42, "HOME",   c.btnHome,   kGreenOk);
+    drawBtnBox(midX + 100, my + 150, 92, 42, "START",  c.btnStart,  kGreenOk);
 
     // Middle Left: D-PAD Cross
     int dcx = mx + 170, dcy = my + 340;
@@ -1171,7 +1175,7 @@ void ScarabRenderer::drawControllerTestModal(const UIState& ui, const HardwareSt
                      w_ / 2, rbY + 12, rumb ? kWhite : kTextDim, 255);
 
     drawTextCentered(fontSmall_.get(),
-                     "Press every button & rotate both Hall sticks to validate  |  EXIT: Press START + SELECT (or ESC)",
+                     "Test buttons and sticks  |  Exit: START + SELECT or ESC twice",
                      w_ / 2, my + mh - 42, kCyberCyan, 235);
 }
 
@@ -1389,6 +1393,38 @@ void ScarabRenderer::render(const UIState& ui,
 
     if (!systems.empty()) {
         switch (ui.quickView) {
+            case QuickView::LibraryOptions: {
+                fillRect(0, 0, w_, h_, kPitchBlack, 215);
+                const int x = (w_ - 920) / 2, y = (h_ - 814) / 2;
+                fillRect(x, y, 920, 814, {12, 14, 20}, 255);
+                drawBorder(x, y, 920, 814, 2, kCyberCyan, 255);
+                drawScarabLogo(x + 26, y + 20, 60);
+                drawText(fontTitle_.get(), "LIBRARY  /  TEXT SIZE", x + 108, y + 22, kWhite);
+                drawText(fontSmall_.get(), "A  Change     L1 / R1  Page     B  Close and apply", x + 108, y + 62, kCyberCyan);
+                int count = static_cast<int>(ui.options.size());
+                int start = std::clamp(ui.optionIndex - 5, 0, std::max(0, count - 11));
+                for (int i = start; i < std::min(start + 11, count); ++i) {
+                    const auto& row = ui.options[i];
+                    const bool active = i == ui.optionIndex;
+                    const int top = y + 104 + (i - start) * 56;
+                    auto accent = row.engine ? kNeonPurple : kCyberCyan;
+                    fillRect(x + 26, top, 868, 50, active ? kSurfaceAlt : kSurface, 255);
+                    if (active) drawBorder(x + 26, top, 868, 50, 2, accent);
+                    if (!row.engine) fillRect(x + 26, top, 4, 50, accent, 235);
+                    int inset = row.engine ? 82 : 48;
+                    drawTextClipped(fontBody_.get(), row.label, x + inset, top + 12, 650 - inset,
+                                    active || !row.engine ? kWhite : kTextDim);
+                    drawText(fontSmall_.get(), row.value, x + 866 - measureText(fontSmall_.get(), row.value),
+                             top + 15, row.value == "HIDDEN" || row.value == "SYSTEM OFF" ? kTextDim : accent);
+                }
+                std::string hint = ui.optionIndex == 0 ? "Left / Right   100%   110%   120%" :
+                    ui.optionIndex <= 2 ? "Mounted shared folders only   /   ROMs/<system>   /   No files copied" :
+                    "Hidden systems and emulators can be restored here. Games stay on disk.";
+                drawTextClipped(fontSmall_.get(), hint, x + 36, y + 748, 729, kTextDim);
+                drawText(fontSmall_.get(), std::to_string(ui.optionIndex + 1) + " / " + std::to_string(count),
+                         x + 793, y + 748, kCyberCyan);
+                break;
+            }
             case QuickView::Main:
                 drawQuickMenu(ui, systems[ui.highlightedSystem], hw);
                 break;

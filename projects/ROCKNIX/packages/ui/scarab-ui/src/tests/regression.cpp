@@ -81,6 +81,32 @@ int main() {
         ctl.checkForUpdates(h);
         assert(!h.update.updateAvailable);
     }
+    std::ofstream(root / "ps2/Game.iso").put('4');
+    auto shared = root / "internal";
+    fs::create_directories(shared / "ROMs/ps2");
+    fs::create_directories(shared / "ROMs/ports");
+    std::ofstream(shared / "ROMs/ps2/Game.iso").put('5');
+    std::ofstream(shared / "ROMs/ports/skip.sh").put('6');
+    fs::create_directory_symlink(shared / "ROMs", shared / "roms");
+    setenv("SCARAB_INTERNAL_ROOT", shared.c_str(), 1);
+    RomScanner prefs(root.string(), (root / "prefs").string());
+    assert(prefs.scanAll(systems, games, false) == 3);
+    LibraryOptions options;
+    options.fontPercent = 120;
+    options.internal = true;
+    options.hidden = {"switch/eden-sa", "wiiu"};
+    assert(prefs.setOptions(options));
+    prefs.loadState();
+    assert(prefs.state().options.fontPercent == 120 && prefs.state().options.internal);
+    auto visible = RomScanner::visibleSystems(prefs.state().options);
+    assert(visible.size() == 23 && visible.front().emulators.size() == 1);
+    assert(visible.front().emulators.front().id == "eden-cli");
+    assert(prefs.scanAll(visible, games, false) == 4 && prefs.internalCount == 1);
+    assert(games.at("ps2").size() == 2 && games.at("ps2")[0].id != games.at("ps2")[1].id);
+    for (auto& sys : systems) options.hidden.insert(sys.tag);
+    assert(!prefs.setOptions(options));
+    fs::remove_all(shared);
+    assert(prefs.scanAll(visible, games, false) == 3 && !prefs.internalAvailable);
     fs::remove_all(root);
     std::cout << "Library and controller checks passed\n";
 }

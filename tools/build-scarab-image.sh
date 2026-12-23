@@ -11,6 +11,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK_DIR="${WORK_DIR:-/home/antigravity/build-work}"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/dist}"
 DATE_TAG="$(date +%Y%m%d)"
+if [[ "${SCARAB_CANDIDATE:-0}" == 1 && "$DATE_TAG" == 20261223 ]]; then
+  SCARAB_RELEASE_TAG=${SCARAB_RELEASE_TAG:-v20261223.1-rpnova}
+fi
 VERSION_STAMP="${SCARAB_RELEASE_TAG:-${DATE_TAG}}"
 OUT_IMG_NAME="ScarabOS-SM8550-RPNova.aarch64-${VERSION_STAMP}.img"
 
@@ -61,6 +64,10 @@ aarch64-linux-gnu-g++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter \
 aarch64-linux-gnu-strip "${WORK_DIR}/build-aarch64/scarab-ui"
 
 echo "=== [4/6] Injecting ScarabOS Frontend, RP Nova Tuning & Latest ARM64 Emulators ==="
+aarch64-linux-gnu-g++ -std=c++17 -Os -static -s -I"$SCARAB_SRC/third_party" \
+  "$REPO_ROOT/tools/scarab-splash.cpp" -o "$WORK_DIR/build-aarch64/scarab-splash"
+install -m 0755 "$WORK_DIR/build-aarch64/scarab-splash" "$SQFS_ROOT/usr/bin/scarab-splash"
+install -Dm0644 "$REPO_ROOT/tools/scarab-post-sysroot.sh" "$SQFS_ROOT/usr/share/scarab/post-sysroot.sh"
 # 1. Scarab UI + Hardware Control + Default Wayland Launcher
 install -m 0755 "${WORK_DIR}/build-aarch64/scarab-ui" "${SQFS_ROOT}/usr/bin/scarab-ui"
 install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/ui/scarab-ui/sources/scarab-hwctl" "${SQFS_ROOT}/usr/bin/scarab-hwctl"
@@ -229,6 +236,15 @@ fi
 # Supply boot partition artwork for splash readers with OEM support.
 bash "${REPO_ROOT}/tools/install-scarab-splash.sh" "${OUT_RAW}" "${PART1_OFFSET}" \
   "${SQFS_ROOT}/usr/share/scarab/scarab-splash.png"
+
+fat="$OUT_RAW@@$PART1_OFFSET"
+if mdir -i "$fat" ::post-sysroot.sh >/dev/null 2>&1; then
+  echo "Existing post-sysroot hook, refusing to replace it" >&2
+  exit 1
+fi
+hook="$SQFS_ROOT/usr/share/scarab/post-sysroot.sh"
+mcopy -i "$fat" "$hook" ::post-sysroot.sh
+mcopy -i "$fat" ::post-sysroot.sh - | cmp - "$hook"
 
 # Update OpenABL/systemd-boot menu display title to ScarabOS (preserve boot=LABEL=ROCKNIX)
 if mdir -i "${OUT_RAW}@@${PART1_OFFSET}" ::loader/entries/rocknix.conf >/dev/null 2>&1; then
