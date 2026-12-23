@@ -5,7 +5,7 @@ on:
 permissions:
   actions: read
   contents: read
-concurrency: scarab-release-nova
+concurrency: nova-led-archive-inspection
 jobs:
   publish:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/nova-20261223-ota' && github.repository == 'arnaldovallellanes-cyber/ScarabOS-RP-Nova'
@@ -14,13 +14,22 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 51337462138
+          github-token: ${{ github.token }}
+          name: ScarabOS-Nova-update-test
+          path: update
       - run: |
           set -eu
           sudo apt-get update -qq
           sudo apt-get install -y -qq device-tree-compiler squashfs-tools
-          gh run download 51337462138 -R "$GITHUB_REPOSITORY" -n ScarabOS-Nova-update-test -D update
+      - run: |
+          set -eu
           echo "da8f8e4edf66f4a8fdc32a3320f473cc0b94ba43a65857a8378ea0d961354723  $(echo update/*.tar)" | sha256sum -c -
           tar -xf update/*.tar --strip-components=1
+      - run: |
+          set -eu
           unsquashfs -no-progress -d root target/SYSTEM usr/lib/autostart usr/share/bootloader usr/lib/modules usr/bin/ledcontrol
           cat "root/usr/lib/autostart/quirks/devices/Retroid Pocket Nova/bin/ledcontrol"
           dtc -q -q -q -I dtb -O dts $(find root -name '*rpnova*.dtb' | head -1) > nova.dts
