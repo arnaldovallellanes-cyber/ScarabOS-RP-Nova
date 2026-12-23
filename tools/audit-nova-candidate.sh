@@ -25,6 +25,20 @@ readelf -h root/usr/bin/scarab-ui | grep AArch64
 for png in scarab-logo.png scarab-splash.png; do
   cmp "root/usr/share/scarab/$png" "$tools/../projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab/$png"
 done
+# Inspect the shipped device support, independent of mocks in the SDL tests.
+curl -fsSL "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" | jq -r '.tag_name, .assets[].name' || true
+find root/usr -iname '*ledcontrol*' -o -iname '*batteryled*' -o -name '*rpnova*.dtb'
+find root/usr -type f \( -name 'analog_sticks_ledcontrol' -o -name '500-enable-led' -o -name '*batteryled*' \) -print0 | while IFS= read -r -d '' script; do
+  case "$script" in
+    *Nova*|*SM8550*|root/usr/bin/*|root/usr/lib/systemd/*)
+      echo "Device script $script"
+      if grep -Iq . "$script"; then head -n 120 "$script"; fi ;;
+  esac
+done
+dtb=$(find root/usr -name '*rpnova*.dtb' -print -quit)
+if [[ -n "$dtb" ]]; then
+  strings "$dtb" | grep -Ei 'led|rgb|stick|pwm|nova|retroid' | head -100 || true
+fi
 hook=root/usr/share/bootloader/update.sh
 cmp "$hook" "$tools/scarab-boot-art.sh"
 mkdir -p fake/loader/entries fake/openabl mocks
