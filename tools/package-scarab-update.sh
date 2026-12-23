@@ -6,6 +6,8 @@ fat="$image@@$offset"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 name=$(basename "$image" .img)
+# The stock SM8550 init checks for ROCKNIX in the incoming filename.
+name="${name/#ScarabOS-/ScarabOS-ROCKNIX-}"
 target="$stage/$name/target"
 mkdir -p "$target"
 mdir -i "$fat" ::
@@ -40,9 +42,7 @@ done
 )
 tar --format=ustar --owner=0 --group=0 -C "$stage" -cf "$out/$name.tar" "$name/target"
 tar -tvf "$out/$name.tar"
-tar -C "$stage" --compare --no-same-owner -f "$out/$name.tar" || {
-  for part in KERNEL SYSTEM KERNEL.md5 SYSTEM.md5; do
-    tar -xOf "$out/$name.tar" "$name/target/$part" | cmp - "$target/$part"
-  done
-}
+for part in KERNEL SYSTEM KERNEL.md5 SYSTEM.md5; do
+  tar -xOf "$out/$name.tar" "$name/target/$part" | cmp - "$target/$part"
+done
 (cd "$out" && sha256sum "$name.tar" > "$name.tar.sha256")

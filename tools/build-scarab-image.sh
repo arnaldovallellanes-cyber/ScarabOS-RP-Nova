@@ -148,6 +148,9 @@ if [ -n "${ARMSX2_SDL_BIN}" ] && [ -f "${ARMSX2_SDL_BIN}" ]; then
 fi
 
 fi
+# Avoid the upstream updateabl hook on a same-base Nova update.
+install -m 0755 "$REPO_ROOT/tools/scarab-boot-art.sh" "$SQFS_ROOT/usr/share/bootloader/update.sh"
+grep -rIlw updateabl "$SQFS_ROOT/usr/lib/systemd" "$SQFS_ROOT/usr/lib/autostart" || true
 # Keep the exact original compatibility identity used by check_is_compatible.
 base_arch=$(awk -F= '$1=="DISTRO_ARCH"{print $2}' "${SQFS_ROOT}/etc/os-release" | tr -d '"')
 if [[ -z "$base_arch" ]]; then
@@ -159,6 +162,9 @@ fi
   cat "${SQFS_ROOT}/etc/os-release"
   exit 1
 }
+# Preserve the fields read by the project initramfs and hardware helpers.
+cp "${SQFS_ROOT}/etc/os-release" "${WORK_DIR}/extract/base-release"
+grep -E '^(OS_ARCH|HW_DEVICE|HW_ARCH)=' "${WORK_DIR}/extract/base-release"
 # Replace a potential symlink inside the extracted tree, never a host file.
 rm -f "${SQFS_ROOT}/etc/os-release"
 cat > "${SQFS_ROOT}/etc/os-release" <<EOF
@@ -184,6 +190,12 @@ HW_CPU="Snapdragon 8 Gen 2"
 DISTRO_DEVICE="SM8550"
 DISTRO_ARCH="$base_arch"
 EOF
+
+awk -F= 'NR==FNR {seen[$1]=1; next} /^[A-Z_][A-Z_0-9]*=/ && !($1 in seen)' \
+  "${SQFS_ROOT}/etc/os-release" "${WORK_DIR}/extract/base-release" > "${WORK_DIR}/extract/extra-release"
+cat "${WORK_DIR}/extract/extra-release" >> "${SQFS_ROOT}/etc/os-release"
+diff <(grep -E '^(OS_ARCH|HW_DEVICE|HW_ARCH)=' "${WORK_DIR}/extract/base-release" | tr -d '"' | sort) \
+     <(grep -E '^(OS_ARCH|HW_DEVICE|HW_ARCH)=' "${SQFS_ROOT}/etc/os-release" | tr -d '"' | sort)
 
 cat > "${SQFS_ROOT}/etc/scarab-release" <<EOF
 SCARAB_TAG="${SCARAB_RELEASE_TAG:-v${DATE_TAG}-rpnova}"
@@ -214,7 +226,7 @@ if mdir -i "${OUT_RAW}@@${PART1_OFFSET}" ::SYSTEM.md5 >/dev/null 2>&1; then
   mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${WORK_DIR}/extract/SYSTEM.md5" ::SYSTEM.md5
 fi
 
-# Early framebuffer splash is read from the boot partition before Sway starts.
+# Supply boot partition artwork for splash readers with OEM support.
 bash "${REPO_ROOT}/tools/install-scarab-splash.sh" "${OUT_RAW}" "${PART1_OFFSET}" \
   "${SQFS_ROOT}/usr/share/scarab/scarab-splash.png"
 

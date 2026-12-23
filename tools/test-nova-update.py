@@ -18,7 +18,7 @@ class ArchiveTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.archive = self.root / "ScarabOS-SM8550-RPNova.aarch64-20261223.tar"
+        self.archive = self.root / "ScarabOS-ROCKNIX-SM8550-RPNova.aarch64-20261223.tar"
 
     def make(self, wrong=False, extra=False):
         with tarfile.open(self.archive, "w") as tar:
@@ -35,6 +35,11 @@ class ArchiveTests(unittest.TestCase):
             if extra:
                 add("../surprise", b"extra")
         return hashlib.sha256(self.archive.read_bytes()).hexdigest()
+
+    def test_missing_distribution(self):
+        self.archive = self.root / self.archive.name.replace("ROCKNIX-", "")
+        with self.assertRaisesRegex(ValueError, "Wrong device"):
+            api["verify_package"](self.archive, self.make())
 
     def test_valid(self):
         version, sizes = api["verify_package"](self.archive, self.make())

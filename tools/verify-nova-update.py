@@ -24,7 +24,7 @@ def date_id(stamp):
 
 def verify_package(path, sha):
     require(re.fullmatch(r"[0-9a-f]{64}", sha), "Supply the trusted SHA-256 of the inner .tar")
-    prefix = "ScarabOS-SM8550-RPNova.aarch64-"
+    prefix = "ScarabOS-ROCKNIX-SM8550-RPNova.aarch64-"
     require(path.name.startswith(prefix) and path.suffix == ".tar", "Wrong device or package format")
     version = date_id(path.stem[len(prefix):])
     h = hashlib.sha256()

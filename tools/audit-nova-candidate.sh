@@ -25,10 +25,20 @@ readelf -h root/usr/bin/scarab-ui | grep AArch64
 for png in scarab-logo.png scarab-splash.png; do
   cmp "root/usr/share/scarab/$png" "$tools/../projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab/$png"
 done
-if [[ -f root/usr/share/bootloader/update.sh ]]; then
-  echo 'Boot hook in update package:'
-  grep -E 'KERNEL|SYSTEM|/flash|BOOT_ROOT|dtb|oemsplash|openabl' root/usr/share/bootloader/update.sh || true
-fi
+hook=root/usr/share/bootloader/update.sh
+cmp "$hook" "$tools/scarab-boot-art.sh"
+mkdir -p fake/loader/entries fake/openabl mocks
+printf 'title ROCKNIX\nlinux /KERNEL\noptions boot=LABEL=ROCKNIX quiet\n' > fake/loader/entries/rocknix.conf
+echo unchanged > fake/openabl/marker
+printf '#!/bin/sh\necho "$@" >> mounts\n' > mocks/mount
+chmod +x mocks/mount
+PATH="$tmp/mocks:$PATH" BOOT_ROOT="$tmp/fake" SYSTEM_ROOT="$tmp/root" sh "$hook"
+cmp mounts <(printf '%s\n' "-o remount,rw $tmp/fake" "-o remount,ro $tmp/fake")
+for n in oemsplash-960.png oemsplash.png; do cmp "fake/$n" root/usr/share/scarab/scarab-splash.png; done
+grep -Fx 'unchanged' fake/openabl/marker
+cmp fake/loader/entries/rocknix.conf <(printf 'title      ScarabOS (RP Nova)\nlinux /KERNEL\noptions boot=LABEL=ROCKNIX quiet\n')
+echo "Boot artwork hook passed in isolated fixture"
+strings target/KERNEL | grep -E 'oemsplash|rocknix-splash|grep ROCKNIX|Unsupported operating system update' || true
 # Use the actual ARM64 dynamic linker in SYSTEM. Never mount a block device.
 loader=$(find "$tmp/root" -type f -name 'ld-linux-aarch64.so.1' | head -1)
 test -n "$loader"
