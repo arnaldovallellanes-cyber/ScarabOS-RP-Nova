@@ -622,6 +622,25 @@ int main(int argc, char* argv[]) {
         // 3. RGB Joystick Lights Studio Modal
         if (ui.quickView == QuickView::RgbLights) {
             constexpr int kRgbItems = 9;
+            if (act == Action::X) {
+                submit([](auto& ctl, auto& h) {
+                    const auto before = h.rgb;
+                    h.rgb = RgbState{};
+                    h.rgb.mode = RgbMode::Static;
+                    h.rgb.dualTone = true;
+                    h.rgb.brightness = 180;
+                    h.rgb.presetIndex = -1;
+                    h.rgb.lr = 255; h.rgb.lg = 0; h.rgb.lb = 0;
+                    h.rgb.r = 0; h.rgb.g = 0; h.rgb.b = 255;
+                    auto result = ctl.applyRgb(h);
+                    if (result == "Hardware command failed") {
+                        h.rgb = before;
+                        return std::string("RGB unavailable - check /storage/.config/scarab/rgb.log");
+                    }
+                    return std::string("RGB test saved: left RED / right BLUE");
+                });
+                return;
+            }
             switch (act) {
                 case Action::Up:
                     ui.rgbMenuIndex = (ui.rgbMenuIndex - 1 + kRgbItems) % kRgbItems;
@@ -641,7 +660,8 @@ int main(int argc, char* argv[]) {
                         const auto previous = h.rgb;
                         std::string message;
                         if (index == 1 || (index >= 3 && index <= 6)) {
-                            if (h.rgb.mode == RgbMode::NeonFlow) h.rgb.mode = RgbMode::Static;
+                            if (h.rgb.mode != RgbMode::Breathing) h.rgb.mode = RgbMode::Static;
+                            if (!h.rgb.brightness) h.rgb.brightness = 180;
                             if (index != 1) h.rgb.presetIndex = -1;
                         }
                         switch (index) {
@@ -651,7 +671,10 @@ int main(int argc, char* argv[]) {
                                 break;
                             }
                             case 1: message = ctl.applyRgbPreset(h, h.rgb.presetIndex + dir); break;
-                            case 2: h.rgb.brightness = std::clamp(h.rgb.brightness + dir * 25, 0, 255); break;
+                            case 2:
+                                h.rgb.brightness = std::clamp(h.rgb.brightness + dir * 25, 0, 255);
+                                if (h.rgb.brightness && h.rgb.mode == RgbMode::Off) h.rgb.mode = RgbMode::Static;
+                                break;
                             case 3: h.rgb.r = std::clamp(h.rgb.r + dir * 15, 0, 255); break;
                             case 4: h.rgb.g = std::clamp(h.rgb.g + dir * 15, 0, 255); break;
                             case 5: h.rgb.b = std::clamp(h.rgb.b + dir * 15, 0, 255); break;

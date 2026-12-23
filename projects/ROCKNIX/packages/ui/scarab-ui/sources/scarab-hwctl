@@ -19,27 +19,102 @@ stop_rgb_daemon() {
   fi
 }
 
+# Only drive Nova stick LEDs. Avoid the generic wrapper which ignores failed writes.
+RGB_CLASS=/sys/class/leds
+RGB_PLATFORM=/sys/devices/platform
+rgb_error() {
+  printf '%s\n' "$*" > "$CFG_DIR/rgb.log"
+  return 1
+}
+
+# A kernel without multicolor groups can expose 24 separate HTR3212 channels.
+apply_split_rgb() {
+  local br="$1" rr="$2" rg="$3" rb="$4" lr="$5" lg="$6" lb="$7"
+  local side n color dir max channel i
+  local -a nodes=() values=()
+  for side in l r; do
+    for n in 1 2 3 4; do
+      for color in r g b; do
+        dir="$RGB_CLASS/$side:$color$n"
+        if [[ ! -w "$dir/brightness" || ! -r "$dir/max_brightness" ]]; then
+          rgb_error "Missing Nova LED $side:$color$n. Available: $(ls "$RGB_CLASS" 2>/dev/null | tr '\n' ' ')"
+          return 1
+        fi
+        read -r max < "$dir/max_brightness" || return 1
+        [[ $max =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+        case "$side$color" in
+          lr) channel=$lr ;; lg) channel=$lg ;; lb) channel=$lb ;;
+          rr) channel=$rr ;; rg) channel=$rg ;; rb) channel=$rb ;;
+        esac
+        nodes+=("$dir/brightness")
+        values+=("$(( (channel*br*max+32512)/65025 ))")
+      done
+    done
+  done
+  for i in "${!nodes[@]}"; do
+    echo "${values[i]}" > "${nodes[i]}" || { rgb_error "Write failed: ${nodes[i]}"; return 1; }
+  done
+}
+
 apply_raw_rgb() {
   local br="$1" rr="$2" rg="$3" rb="$4" lr="$5" lg="$6" lb="$7"
-  if [ -x "/usr/lib/autostart/quirks/devices/Retroid Pocket Nova/bin/analog_sticks_ledcontrol" ]; then
-    "/usr/lib/autostart/quirks/devices/Retroid Pocket Nova/bin/analog_sticks_ledcontrol" \
-      "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" </dev/null 2>/dev/null
-    return $?
-  fi
-  if [ -x /usr/bin/analog_sticks_ledcontrol ]; then
-    /usr/bin/analog_sticks_ledcontrol "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" </dev/null 2>/dev/null
-    return $?
-  fi
-  local base="/sys/devices/platform"
-  local side n dir value
+  local side n dir value order channel max r g b scaled i
+  local -a dirs=() values=() levels=()
   for side in l r; do
-    if [[ "$side" == l ]]; then value="$lb $lg $lr"; else value="$rb $rg $rr"; fi
+    if [[ $side == l ]]; then r=$lr; g=$lg; b=$lb; else r=$rr; g=$rg; b=$rb; fi
     for n in 1 2 3 4; do
-      dir="$base/multi-led$side$n/leds/rgb:$side$n"
-      [[ -w "$dir/brightness" && -w "$dir/multi_intensity" ]] || return 1
-      echo "$value" > "$dir/multi_intensity" || return 1
-      echo "$br" > "$dir/brightness" || return 1
+      dir="$RGB_CLASS/rgb:$side$n"
+      if [[ ! -e $dir/multi_intensity ]]; then
+        dir="$RGB_PLATFORM/multi-led$side$n/leds/rgb:$side$n"
+      fi
+      if [[ ! -e $dir/multi_intensity ]]; then
+        local candidate
+        for candidate in "$RGB_PLATFORM/multi-led$side$n"/leds/* "$RGB_PLATFORM/multi-led$side$n".*/leds/*; do
+          [[ -e "$candidate/multi_intensity" ]] || continue
+          dir="$candidate"
+          break
+        done
+      fi
+      if [[ $side$n == l1 && ! -e $dir/multi_intensity ]]; then
+        apply_split_rgb "$@"
+        return $?
+      fi
+      if [[ ! -w $dir/brightness || ! -w $dir/multi_intensity ]]; then
+        rgb_error "Missing or inaccessible stick LED $side$n. LED names: $(ls "$RGB_CLASS" 2>/dev/null | tr '\n' ' ')"
+        return 1
+      fi
+      max=255
+      if [[ -r $dir/max_brightness ]]; then read -r max < "$dir/max_brightness" || return 1; fi
+      [[ $max =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+      order="blue green red"
+      if [[ -r $dir/multi_index ]]; then read -r order < "$dir/multi_index" || return 1; fi
+      value=""
+      for channel in $order; do
+        case "$channel" in
+          red) scaled=$r ;; green) scaled=$g ;; blue) scaled=$b ;;
+          *) rgb_error "Unexpected channel order $order"; return 1 ;;
+        esac
+        value="${value:+$value }$(( (scaled*max+127)/255 ))"
+      done
+      [[ $value == *" "*" "* ]] || return 1
+      dirs+=("$dir")
+      levels+=("$(( (br*max+127)/255 ))")
+      values+=("$value")
     done
+  done
+  for i in "${!dirs[@]}"; do
+    dir="${dirs[i]}"
+    if ! echo "${values[i]}" > "$dir/multi_intensity" || ! echo "${levels[i]}" > "$dir/brightness"; then
+      rgb_error "Write failed: $dir"
+      return 1
+    fi
+    if [[ -r $dir/brightness ]]; then
+      read -r value < "$dir/brightness" || return 1
+      if [[ "$value" != "${levels[i]}" ]]; then
+        rgb_error "Brightness mismatch: $dir requested ${levels[i]} read $value"
+        return 1
+      fi
+    fi
   done
 }
 
@@ -58,7 +133,7 @@ neon_frame() {
 set_rocknix_led_mode() {
   local lmode="$1"
   if [ -f /etc/profile.d/001-functions ]; then
-    ( . /etc/profile.d/001-functions && set_setting led.color "${lmode}" ) </dev/null >/dev/null 2>&1 || true
+    ( set +u; . /etc/profile.d/001-functions && set_setting led.color "${lmode}" ) </dev/null >/dev/null 2>&1 || true
   fi
 }
 
@@ -108,6 +183,7 @@ set_rgb() {
     breathing)
       set_rocknix_led_mode rgb
       systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
+      apply_raw_rgb "$br" "$rr" "$rg" "$rb" "$lr" "$lg" "$lb" || return 1
       (
         step=0
         while true; do
@@ -119,7 +195,7 @@ set_rgb() {
             cur=$(( br * (15 + (40 - phase) * 4) / 100 ))
           fi
           [ "${cur}" -gt 255 ] && cur=255
-          apply_raw_rgb "${cur}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}"
+          apply_raw_rgb "$cur" "$rr" "$rg" "$rb" "$lr" "$lg" "$lb" || break
           step=$(( step + 1 ))
           sleep 0.08
         done
@@ -129,6 +205,7 @@ set_rgb() {
     rainbow)
       set_rocknix_led_mode rgb
       systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
+      apply_raw_rgb "$br" 255 0 0 255 0 0 || return 1
       (
         hue=0
         while true; do
@@ -144,7 +221,7 @@ set_rgb() {
             4) r=$f;  g=0;   b=255 ;;
             *) r=255; g=0;   b=$inv ;;
           esac
-          apply_raw_rgb "${br}" "${r}" "${g}" "${b}" "${r}" "${g}" "${b}"
+          apply_raw_rgb "$br" "$r" "$g" "$b" "$r" "$g" "$b" || break
           hue=$(( hue + 6 ))
           sleep 0.09
         done
@@ -152,6 +229,10 @@ set_rgb() {
       echo $! > "${RGB_DAEMON_PID}"
       ;;
   esac || return 1
+  printf 'Accepted mode=%s brightness=%s\n' "$mode" "$br" > "$CFG_DIR/rgb.log" || true
+  if [[ $mode == static && -f /etc/profile.d/001-functions ]]; then
+    ( set +u; . /etc/profile.d/001-functions && set_setting analogsticks.led "$br $rr $rg $rb $lr $lg $lb" ) </dev/null >/dev/null 2>&1 || true
+  fi
   local tmp="${CFG_DIR}/rgb.conf.$$"
   cat > "$tmp" <<EOF || return 1
 RGB_MODE="${mode}"
@@ -638,7 +719,7 @@ case "${CMD}" in
       flock -w 2 9 || exit 1
     fi
     if [ "${SUB}" = "restore" ]; then
-      restore_rgb
+      restore_rgb || { sleep 0.5; restore_rgb; }
     else
       shift
       set_rgb "$@"

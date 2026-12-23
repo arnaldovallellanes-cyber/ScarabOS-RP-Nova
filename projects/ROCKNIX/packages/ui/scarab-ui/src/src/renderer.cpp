@@ -1032,12 +1032,12 @@ void ScarabRenderer::drawRgbLightsModal(const UIState& ui, const HardwareStatus&
     int brPct = (hw.rgb.brightness * 100) / 255;
     std::vector<std::pair<std::string, std::string>> items = {
         {"Lighting Mode / Effect", HardwareController::rgbModeName(hw.rgb.mode)},
-        {"Color Preset", flow ? "VIOLET / CYAN" : HardwareController::rgbPresetName(hw.rgb.presetIndex)},
+        {"Color Preset", flow ? "VIOLET / CYAN" : hw.rgb.presetIndex < 0 ? "CUSTOM" : HardwareController::rgbPresetName(hw.rgb.presetIndex)},
         {"LED Brightness", std::to_string(brPct) + " % (" + std::to_string(hw.rgb.brightness) + "/255)"},
         {"Red Channel (R)", std::to_string(hw.rgb.r) + " / 255"},
         {"Green Channel (G)", std::to_string(hw.rgb.g) + " / 255"},
         {"Blue Channel (B)", std::to_string(hw.rgb.b) + " / 255"},
-        {"Left / Right Stick Sync", flow ? "OPPOSITE PHASE" : hw.rgb.dualTone ? "DUAL-TONE (L PURPLE / R CUSTOM)" : "SYNCED (BOTH STICKS)"},
+        {"Left / Right Stick Sync", flow ? "OPPOSITE PHASE" : hw.rgb.dualTone ? "DUAL-TONE" : "SYNCED (BOTH STICKS)"},
         {"Turn Off All Stick Lights", "KEEP SAVED BRIGHTNESS"},
         {"Apply & Save RGB Settings", "WRITE TO RP NOVA HARDWARE"}
     };
@@ -1066,7 +1066,7 @@ void ScarabRenderer::drawRgbLightsModal(const UIState& ui, const HardwareStatus&
         iy += rowH + 6;
     }
 
-    drawTextCentered(fontSmall_.get(), "UP/DOWN: Select  |  LEFT/RIGHT: Adjust  |  A: Apply  |  B: Back to Menu",
+    drawTextCentered(fontSmall_.get(), "Left / Right: Adjust    X: Save red / blue test    A: Apply    B: Back",
                      w_ / 2, my + mh - 32, kTextDim, 220);
 }
 
