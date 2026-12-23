@@ -35,7 +35,7 @@ if [ ! -d "${SQFS_ROOT}/usr" ]; then
   echo "=== [2/6] Extracting SYSTEM SquashFS ==="
   mcopy -o -i "${RAW_IMG}@@${PART1_OFFSET}" ::SYSTEM "${WORK_DIR}/extract/SYSTEM"
   rm -rf "${SQFS_ROOT}"
-  unsquashfs -d "${SQFS_ROOT}" "${WORK_DIR}/extract/SYSTEM"
+  unsquashfs -no-progress -d "${SQFS_ROOT}" "${WORK_DIR}/extract/SYSTEM"
 fi
 
 echo "=== [3/6] Cross-compiling Scarab Native Linux Frontend (aarch64) ==="
@@ -107,7 +107,9 @@ fi
 install -m 0755 "${REPO_ROOT}/projects/ROCKNIX/packages/emulators/standalone/eden-sa/sources/start_eden.sh" \
   "${SQFS_ROOT}/usr/bin/start_eden.sh"
 
-# 3. Upgraded Dec 2026 ARM64 Emulators (verified 0 missing shared libs)
+# For candidates use only emulators in the verified base. Do not silently
+# substitute mutable preview downloads during the boot and update tests.
+if [[ "${SCARAB_CANDIDATE:-0}" != 1 ]]; then
 if [ ! -f "${EMUS_DIR}/DuckStation-arm64.AppImage" ]; then
   echo "  -> Fetching DuckStation preview ARM64"
   curl -fL "https://github.com/stenzek/duckstation/releases/download/preview/DuckStation-arm64.AppImage" \
@@ -145,7 +147,16 @@ if [ -n "${ARMSX2_SDL_BIN}" ] && [ -f "${ARMSX2_SDL_BIN}" ]; then
   fi
 fi
 
-# 4. ScarabOS /etc/os-release branding (preserves all ROCKNIX runtime keys)
+fi
+# Keep the exact original compatibility identity used by check_is_compatible.
+base_arch=$(awk -F= '$1=="DISTRO_ARCH"{print $2}' "${SQFS_ROOT}/etc/os-release" | tr -d '"')
+[[ "$base_arch" == *SM8550* && "$base_arch" == *aarch64* ]] || {
+  echo "Unrecognized base DISTRO_ARCH: $base_arch" >&2
+  cat "${SQFS_ROOT}/etc/os-release"
+  exit 1
+}
+# Replace a potential symlink inside the extracted tree, never a host file.
+rm -f "${SQFS_ROOT}/etc/os-release"
 cat > "${SQFS_ROOT}/etc/os-release" <<EOF
 NAME="ScarabOS"
 VERSION="${DATE_TAG}"
@@ -167,6 +178,7 @@ HW_DEVICE="SM8550"
 HW_ARCH="aarch64"
 HW_CPU="Snapdragon 8 Gen 2"
 DISTRO_DEVICE="SM8550"
+DISTRO_ARCH="$base_arch"
 EOF
 
 cat > "${SQFS_ROOT}/etc/scarab-release" <<EOF
@@ -183,7 +195,7 @@ fi
 echo "=== [5/6] Repacking SYSTEM SquashFS (zstd level 15, root:root ownership) ==="
 NEW_SQFS="${WORK_DIR}/extract/SYSTEM.scarab"
 rm -f "${NEW_SQFS}"
-mksquashfs "${SQFS_ROOT}" "${NEW_SQFS}" -all-root -comp zstd -Xcompression-level 15 -b 131072 -noappend -processors "$(nproc)"
+mksquashfs "${SQFS_ROOT}" "${NEW_SQFS}" -no-progress -all-root -comp zstd -Xcompression-level 15 -b 131072 -noappend -processors "$(nproc)"
 ls -lh "${NEW_SQFS}"
 
 echo "=== [6/6] Updating GPT image FAT32 system partition and compressing .img.gz ==="
@@ -219,6 +231,8 @@ for req in "::openabl/abl_signed-SM8550.elf" "::openabl/backup_abl.sh" "::openab
   fi
 done
 
+bash "${REPO_ROOT}/tools/package-scarab-update.sh" "${OUT_RAW}" "${PART1_OFFSET}" "${NEW_SQFS}" "${OUT_DIR}"
+if [[ "${SCARAB_CANDIDATE:-0}" != 1 ]]; then
 # Always package standalone OpenABL SM8550 zip for GitHub Releases
 echo "=== Packaging standalone ScarabOS-OpenABL-SM8550.zip for Release ==="
 OPENABL_STAGE="${WORK_DIR}/extract/openabl-pkg/openabl"
@@ -245,6 +259,8 @@ EOF
 (cd "${WORK_DIR}/extract/openabl-pkg" && zip -q -r "${OUT_DIR}/ScarabOS-OpenABL-SM8550.zip" openabl)
 (cd "${OUT_DIR}" && sha256sum ScarabOS-OpenABL-SM8550.zip > ScarabOS-OpenABL-SM8550.zip.sha256)
 
+fi
+
 echo "=== Zero-filling unused FAT32 boot partition space for smaller .img.gz ==="
 dd if=/dev/zero of="${WORK_DIR}/extract/zerofill.bin" bs=1M count=320 status=none
 mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${WORK_DIR}/extract/zerofill.bin" ::ZEROFILL.TMP 2>/dev/null || true
@@ -255,8 +271,10 @@ echo "=== Verifying final FAT32 boot partition ==="
 mdir -i "${OUT_RAW}@@${PART1_OFFSET}"
 
 echo "=== Compressing final flashable image ==="
-gzip -c -6 "${OUT_RAW}" > "${OUT_DIR}/${OUT_IMG_NAME}.gz"
-(cd "${OUT_DIR}" && sha256sum "${OUT_IMG_NAME}.gz" > "${OUT_IMG_NAME}.gz.sha256")
-ls -lh "${OUT_DIR}/${OUT_IMG_NAME}.gz" "${OUT_DIR}/${OUT_IMG_NAME}.gz.sha256" "${OUT_DIR}/ScarabOS-OpenABL-SM8550.zip" "${OUT_DIR}/ScarabOS-OpenABL-SM8550.zip.sha256"
-cat "${OUT_DIR}/${OUT_IMG_NAME}.gz.sha256" "${OUT_DIR}/ScarabOS-OpenABL-SM8550.zip.sha256"
-echo "=== DONE! Flash ${OUT_DIR}/${OUT_IMG_NAME}.gz to microSD with balenaEtcher / Raspberry Pi Imager ==="
+if command -v pigz >/dev/null; then
+  pigz -c -5 "$OUT_RAW" > "$OUT_DIR/$OUT_IMG_NAME.gz"
+else
+  gzip -c -5 "$OUT_RAW" > "$OUT_DIR/$OUT_IMG_NAME.gz"
+fi
+(cd "$OUT_DIR" && sha256sum "$OUT_IMG_NAME.gz" > "$OUT_IMG_NAME.gz.sha256")
+ls -lh "$OUT_DIR"

@@ -1,0 +1,74 @@
+name: Scarab RP Nova candidate
+on:
+  pull_request:
+    branches: [next]
+    paths:
+      - '.github/workflows/scarab-candidate.yml'
+      - 'tools/*scarab*.sh'
+      - 'projects/ROCKNIX/packages/ui/scarab-ui/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  image:
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/scarab-stability-2.0.1')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      WORK_DIR: ${{ runner.temp }}/scarab
+      OUT_DIR: ${{ github.workspace }}/dist
+      SCARAB_CANDIDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify ROCKNIX SM8550 base
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK_DIR/base"
+          cd "$WORK_DIR/base"
+          base=ROCKNIX-SM8550.aarch64-20261202.img.gz
+          curl -fsSL --retry 3 https://api.github.com/repos/ROCKNIX/distribution/releases/tags/20261202 -o release.json
+          digest=$(jq -er --arg n "$base" '.assets[] | select(.name==$n) | .digest | select(startswith("sha256:"))' release.json)
+          curl -fLsS --retry 3 "https://github.com/ROCKNIX/distribution/releases/download/20261202/$base" -o "$base"
+          echo "${digest#sha256:}  $base" | sha256sum -c -
+          printf "%s  %s\n" "$digest" "$base" > base.txt
+          df -h .
+      - name: Install cross compiler and filesystem tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-aarch64-linux-gnu libsdl2-dev squashfs-tools mtools pigz zip zstd gdisk
+      - name: Build and verify candidate
+        run: bash tools/build-scarab-image.sh
+      - name: Check archive, embedded frontend and disk layout
+        run: |
+          set -euo pipefail
+          cd "$OUT_DIR"
+          sha256sum -c *.img.gz.sha256 *.tar.sha256
+          pigz -t *.img.gz
+          cmp <(pigz -dc *.img.gz) "$WORK_DIR"/extract/ScarabOS-*.img
+          sgdisk -v "$WORK_DIR"/extract/ScarabOS-*.img
+          cp "$WORK_DIR/base/base.txt" .
+          echo "${{ github.event.pull_request.head.sha || github.sha }}" > commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScarabOS-Nova-microSD
+          path: |
+            dist/*.img.gz
+            dist/*.img.gz.sha256
+            dist/base.txt
+            dist/commit.txt
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScarabOS-Nova-update-test
+          path: |
+            dist/*.tar
+            dist/*.tar.sha256
+            dist/base.txt
+            dist/commit.txt
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
