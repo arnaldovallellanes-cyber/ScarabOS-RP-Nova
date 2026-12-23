@@ -1,0 +1,102 @@
+name: Publish Nova Library and Controls revision 3
+on:
+  pull_request:
+    branches: [fix/scarab-stability-2.0.1]
+permissions:
+  actions: read
+  contents: write
+concurrency: scarab-release-rgb-20261223
+jobs:
+  publish:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/nova-20261223-ota' && github.repository == 'arnaldovallellanes-cyber/ScarabOS-RP-Nova'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      tag: v20261223.3-rpnova
+      build: e7d85fe6f8c102b26661e3eaf9bd27d070d4ba6f
+      name: ScarabOS-ROCKNIX-SM8550-RPNova.aarch64-v20261223.3-rpnova
+    steps:
+      - name: Check release channel and source
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases" > releases.json
+          jq -e --arg t "$tag" 'all(.[]; .tag_name != $t)' releases.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name | grep -Fx v20261223.2-rpnova
+          for id in 51356905861 51356905795; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .conclusion | grep -x success
+          done
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51356905861
+          name: ScarabOS-Nova-microSD
+          path: image
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51356905861
+          name: ScarabOS-Nova-update-test
+          path: update
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: release-code
+          sparse-checkout: |
+            tools
+      - name: Verify exact archives and boot partition
+        run: |
+          set -euo pipefail
+          mkdir dist target
+          test -d image && test -d update
+          for meta in image/commit.txt update/commit.txt; do grep -Fx "$build" "$meta"; done
+          mv image/ScarabOS-*.img.gz "dist/$name.img.gz"
+          mv "update/$name.tar" dist/
+          cd dist
+          echo "48ada647ce5d0a96f98cc1c7c7bd849842fa3a710b833b61e7d0fe97e4a27345  $name.img.gz" > "$name.img.gz.sha256"
+          echo "f1a533fc306c5b6dc38fcf173abb9cd0ff3b611120d174bd17d08fde90921852  $name.tar" > "$name.tar.sha256"
+          cp ../release-code/tools/ScarabOS-OTA-20261223-3.sh .
+          echo "c89475162f098d869d85160c330b53ccda4c2cdf9f3cbafc3dcd9fde648816c5  ScarabOS-OTA-20261223-3.sh" > ScarabOS-OTA-20261223-3.sh.sha256
+          bash -n ScarabOS-OTA-20261223-3.sh
+          grep -F 'f1a533fc306c5b6dc38fcf173abb9cd0ff3b611120d174bd17d08fde90921852 --stage' ScarabOS-OTA-20261223-3.sh
+          sha256sum -c *.sha256
+          cd ..
+          gzip -dc "dist/$name.img.gz" > disk.img
+          for f in KERNEL SYSTEM; do
+            mcopy -i disk.img@@16777216 "::$f" "target/$f"
+            mcopy -i disk.img@@16777216 "::$f.md5" "target/$f.md5"
+            cat "target/$f.md5"
+            md5sum -c "target/$f.md5"
+            tar -xOf "dist/$name.tar" "$name/target/$f" | cmp - "target/$f"
+          done
+      - name: Upload in draft and verify GitHub digests before publishing
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          cat > notes.md <<'EOF'
+          ScarabOS Neon Flow for Retroid Pocket Nova (SM8550), microSD only. Hardware testing is pending. Back up your card before testing. Use only with the matching ROCKNIX 20261202 kernel base. Never flash internal storage or ABL for this update.
+
+          Library & Text Size → highlight a console → X → open a folder → Use this folder. Close Library to scan. Only storage already visible to Linux is supported. Private or encrypted LineageOS folders may be unavailable. No Android partition is mounted by the scanner.
+
+          Quick Menu → Button Remapping swaps ten menu inputs. Physical A selects and B returns on that screen. Restore defaults is at the bottom. Games keep emulator controls. RGB Studio → X tests left red and right blue with clearer failure messages. Physical Nova validation pending.
+
+          If an earlier update is already staged, finish that update before starting this one.
+
+          From v20261223 the release menu only checks versions. For a one-time wireless update, back up first, allow 4 GiB free on /storage and connect power. Send only ScarabOS-OTA-20261223-3.sh from this release to PortMaster (.sh) using WebDrop on a trusted LAN. Turn WebDrop off, rescan and launch the script from Ports. It downloads the pinned .tar, checks integrity, model, version, mounted storage and kernel, then stages it for your next manual restart. The screen may stay blank while downloading. Do not interrupt or reboot on error. See /storage/.config/scarab/ota-20261223-3.log for the result. Full .img.gz is for fresh cards. Do not stage two archives.
+
+          [Read-only Nova verifier](https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/blob/e7d85fe6f8c102b26661e3eaf9bd27d070d4ba6f/tools/verify-nova-update.py) · [Build](https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/actions/runs/51356905861)
+          EOF
+          gh release create "$tag" -R "$repo" --draft --target "$build" --title "ScarabOS Neon Flow · RP Nova · 2026-12-23.3" --notes-file notes.md dist/*
+          gh api "repos/$repo/releases" | jq --arg t "$tag" '.[]|select(.tag_name==$t)' > draft.json
+          jq -e '.draft and (.assets|length==6)' draft.json
+          for file in dist/*; do
+            sum=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg n "$(basename "$file")" --arg d "sha256:$sum" 'any(.assets[]; .name==$n and .digest==$d)' draft.json
+          done
+          gh release edit "$tag" -R "$repo" --draft=false --latest
+          gh api "repos/$repo/releases/latest" > latest.json
+          jq -e --arg t "$tag" --arg n "$name.img.gz" '.tag_name==$t and (.assets|map(select(.name|endswith(".img.gz")))|map(.name)==[$n])' latest.json
+          jq -r '.html_url, .assets[].browser_download_url' latest.json
