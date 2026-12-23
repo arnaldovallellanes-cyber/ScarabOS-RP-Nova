@@ -73,7 +73,7 @@ int main(int argc, char* argv[]) {
     std::string startScreen;
     int winW = 1280;
     int winH = 960;
-    bool windowed = false, demo = false;
+    bool windowed = false, demo = false, skipIntro = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -81,6 +81,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--state-file" && i + 1 < argc) statePath = argv[++i];
         else if (arg == "--screenshot" && i + 1 < argc) screenshotPath = argv[++i];
         else if (arg == "--screen" && i + 1 < argc) startScreen = argv[++i];
+        else if (arg == "--no-intro") skipIntro = true;
         else if (arg == "--demo") demo = true;
         else if (arg == "--windowed") windowed = true;
         else if (arg == "--width" && i + 1 < argc) winW = std::atoi(argv[++i]);
@@ -171,6 +172,7 @@ int main(int argc, char* argv[]) {
     HardwareController hwCtl;
     HardwareStatus hw;
     hw.amoledPureBlack = scanner.state().pureBlack;
+    HardwareController::loadRgb(hw.rgb, "/storage/.config/scarab/rgb.conf");
     if (!screenshotPath.empty()) {
         hwCtl.poll(hw);
     }
@@ -555,8 +557,16 @@ int main(int argc, char* argv[]) {
                     submit([index = ui.rgbMenuIndex, dir](auto& ctl, auto& h) {
                         const auto previous = h.rgb;
                         std::string message;
+                        if (index == 1 || (index >= 3 && index <= 6)) {
+                            if (h.rgb.mode == RgbMode::NeonFlow) h.rgb.mode = RgbMode::Static;
+                            if (index != 1) h.rgb.presetIndex = -1;
+                        }
                         switch (index) {
-                            case 0: h.rgb.mode = static_cast<RgbMode>((int(h.rgb.mode) + dir + 5) % 5); break;
+                            case 0: {
+                                constexpr int count = int(RgbMode::Count);
+                                h.rgb.mode = static_cast<RgbMode>((int(h.rgb.mode) + dir + count) % count);
+                                break;
+                            }
                             case 1: message = ctl.applyRgbPreset(h, h.rgb.presetIndex + dir); break;
                             case 2: h.rgb.brightness = std::clamp(h.rgb.brightness + dir * 25, 0, 255); break;
                             case 3: h.rgb.r = std::clamp(h.rgb.r + dir * 15, 0, 255); break;
@@ -566,7 +576,7 @@ int main(int argc, char* argv[]) {
                                 h.rgb.dualTone = !h.rgb.dualTone;
                                 h.rgb.lr = 157; h.rgb.lg = 78; h.rgb.lb = 221;
                                 break;
-                            case 7: h.rgb.mode = RgbMode::Off; h.rgb.brightness = 0; break;
+                            case 7: h.rgb.mode = RgbMode::Off; break;
                         }
                         if (index != 1) message = ctl.applyRgb(h);
                         if (message == "Hardware command failed") h.rgb = previous;
@@ -912,9 +922,16 @@ int main(int argc, char* argv[]) {
         }
     };
 
+    ui.introActive = !skipIntro && startScreen.empty() && !hw.amoledPureBlack;
+    ui.introStart = SDL_GetTicks();
     while (running) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+            // An input dismisses the overlay and is handled normally in this frame.
+            if (ev.type == SDL_KEYDOWN || ev.type == SDL_CONTROLLERBUTTONDOWN ||
+                (ev.type == SDL_CONTROLLERAXISMOTION && std::abs(int(ev.caxis.value)) > 18000 &&
+                 (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX || ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY)))
+                ui.introActive = false;
             if (ev.type == SDL_QUIT) {
                 running = false;
             } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) {
@@ -1042,6 +1059,7 @@ int main(int argc, char* argv[]) {
         if (std::fabs(diff) > 0.005f) ui.carouselAnimIndex += diff * 0.22f;
         else ui.carouselAnimIndex = targetIdx;
 
+        if (SDL_GetTicks() - ui.introStart >= UIState::introMs) ui.introActive = false;
         renderer.render(ui, systems, romsBySystem, activeGames, hw);
 
         using namespace std::chrono_literals;

@@ -25,4 +25,5 @@ done
 if [[ -f tests/release_check.py ]]; then
     bash -n ../sources/scarab-hwctl
     python3 tests/release_check.py
+    bash tests/rgb.sh
 fi

@@ -349,6 +349,54 @@ std::string HardwareController::disconnectWifi(HardwareStatus& status) {
     return "Wi-Fi Disconnected";
 }
 
+bool HardwareController::loadRgb(RgbState& target, const std::string& path) {
+    std::ifstream file(path);
+    if (!file) return false;
+    RgbState parsed;
+    std::string line;
+    unsigned mask = 0;
+    while (std::getline(file, line)) {
+        auto split = line.find('=');
+        if (split == std::string::npos) continue;
+        const auto key = line.substr(0, split);
+        auto value = line.substr(split + 1);
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+            value = value.substr(1, value.size() - 2);
+        if (key == "RGB_MODE") {
+            if (value == "static") parsed.mode = RgbMode::Static;
+            else if (value == "off") parsed.mode = RgbMode::Off;
+            else if (value == "breathing") parsed.mode = RgbMode::Breathing;
+            else if (value == "battery") parsed.mode = RgbMode::Battery;
+            else if (value == "rainbow") parsed.mode = RgbMode::Rainbow;
+            else if (value == "neon") parsed.mode = RgbMode::NeonFlow;
+            else return false;
+            mask |= 1;
+            continue;
+        }
+        const char* fields[] = {"RGB_BRIGHTNESS","RGB_R","RGB_G","RGB_B","RGB_LR","RGB_LG","RGB_LB"};
+        int* channels[] = {&parsed.brightness,&parsed.r,&parsed.g,&parsed.b,&parsed.lr,&parsed.lg,&parsed.lb};
+        for (int i = 0; i < 7; ++i) {
+            if (key != fields[i]) continue;
+            if (value.empty() || value.size() > 3 || value.find_first_not_of("0123456789") != std::string::npos)
+                return false;
+            int v = std::stoi(value);
+            if (v > 255) return false;
+            *channels[i] = v;
+            mask |= 2u << i;
+        }
+    }
+    if (mask != 255) return false;
+    parsed.dualTone = parsed.r != parsed.lr || parsed.g != parsed.lg || parsed.b != parsed.lb;
+    parsed.presetIndex = -1;
+    for (int i = 0; i < rgbPresetCount(); ++i) {
+        const auto& p = kRgbPresets[i];
+        if (parsed.r == p.r && parsed.g == p.g && parsed.b == p.b &&
+            parsed.lr == p.lr && parsed.lg == p.lg && parsed.lb == p.lb) parsed.presetIndex = i;
+    }
+    target = parsed;
+    return true;
+}
+
 std::string HardwareController::applyRgb(HardwareStatus& status) {
     const auto& rgb = status.rgb;
     const char* modeArg = "static";
@@ -357,6 +405,8 @@ std::string HardwareController::applyRgb(HardwareStatus& status) {
         case RgbMode::Breathing: modeArg = "breathing"; break;
         case RgbMode::Rainbow: modeArg = "rainbow"; break;
         case RgbMode::Battery: modeArg = "battery"; break;
+        case RgbMode::NeonFlow: modeArg = "neon"; break;
+        case RgbMode::Count: return "Hardware command failed";
         case RgbMode::Off: modeArg = "off"; break;
     }
     int lr = rgb.dualTone ? rgb.lr : rgb.r;
@@ -550,12 +600,15 @@ const char* HardwareController::rgbModeName(RgbMode m) {
         case RgbMode::Rainbow: return "RAINBOW CYCLE";
         case RgbMode::Battery: return "BATTERY STATUS";
         case RgbMode::Off: return "LIGHTS OFF";
+        case RgbMode::NeonFlow: return "NEON FLOW";
+        case RgbMode::Count: return "UNKNOWN";
     }
     return "STATIC GLOW";
 }
 
 const char* HardwareController::rgbPresetName(int idx) {
     int count = rgbPresetCount();
+    if (idx < 0) return "CUSTOM";
     return kRgbPresets[((idx % count) + count) % count].name;
 }
 

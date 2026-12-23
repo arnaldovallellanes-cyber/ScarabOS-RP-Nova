@@ -101,7 +101,9 @@ enum class RgbMode {
     Breathing,
     Rainbow,
     Battery,
-    Off
+    Off,
+    NeonFlow,
+    Count
 };
 
 struct WifiNetwork {
@@ -130,6 +132,13 @@ struct RgbState {
     bool dualTone = false;
     int presetIndex = 0;
 };
+
+// Same 12-second triangle as scarab-hwctl, indexed by boot time in tenths.
+inline ColorRGB flowColor(uint64_t deciseconds, bool left) {
+    const int phase = int((deciseconds + (left ? 60 : 0)) % 120);
+    const int t = phase <= 60 ? phase : 120 - phase;
+    return {uint8_t(188 - 188 * t / 60), uint8_t(48 + 181 * t / 60), 255};
+}
 
 struct StickPoint {
     float x = 0.0f;

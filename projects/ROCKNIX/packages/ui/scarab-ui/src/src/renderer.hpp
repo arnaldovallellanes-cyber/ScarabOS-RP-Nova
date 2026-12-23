@@ -10,6 +10,9 @@
 namespace scarab {
 
 struct UIState {
+    static constexpr uint32_t introMs = 1550;
+    bool introActive = false;
+    uint32_t introStart = 0;
     ScreenMode screen = ScreenMode::SystemCarousel;
     int highlightedSystem = 0;
     float carouselAnimIndex = 0.0f;
@@ -64,6 +67,7 @@ private:
     std::unique_ptr<FontAtlas> fontBody_;
     std::unique_ptr<FontAtlas> fontTitle_;
     std::unique_ptr<FontAtlas> fontHero_;
+    std::string splashPath_;
     SDL_Texture* logoTex_ = nullptr;
     struct Image { SDL_Texture* texture; uint64_t bytes, used; };
     std::map<std::string, Image> imageCache_;
@@ -82,6 +86,7 @@ private:
     void drawTextClipped(const FontAtlas* font, const std::string& text, int x, int y, int maxW, ColorRGB c, uint8_t alpha = 255);
     void drawTextWrapped(const FontAtlas* font, const std::string& text, int x, int y, int maxW, int maxLines, int lineH, ColorRGB c, uint8_t alpha = 255);
 
+    void drawIntro(uint32_t elapsed);
     void drawNeonFlow(int centerY, float phase);
     void drawScarabLogo(int x, int y, int size);
     void drawStylizedCartridge(int x, int y, int w, int h, const RomEntry& rom, ColorRGB sig);

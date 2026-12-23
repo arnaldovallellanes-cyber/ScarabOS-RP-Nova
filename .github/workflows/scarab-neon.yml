@@ -45,5 +45,15 @@ jobs:
           cmake -S "$SRC" -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j2
           file build/scarab-ui | grep aarch64
+          mkdir -p preview/assets
+          cp build/scarab-ui preview/
+          cp "$ART"/scarab-*.png preview/assets/
           cd "$SRC"
-          SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software "$GITHUB_WORKSPACE/build/scarab-ui" --demo --screenshot "$RUNNER_TEMP/home.bmp"
+          SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software "$GITHUB_WORKSPACE/build/scarab-ui" --demo --screenshot "$GITHUB_WORKSPACE/preview/home.bmp"
+      - name: Save test build and preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: scarab-ui-linux-arm64-test
+          path: preview/
+          if-no-files-found: error
+          retention-days: 7

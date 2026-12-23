@@ -23,20 +23,36 @@ apply_raw_rgb() {
   local br="$1" rr="$2" rg="$3" rb="$4" lr="$5" lg="$6" lb="$7"
   if [ -x "/usr/lib/autostart/quirks/devices/Retroid Pocket Nova/bin/analog_sticks_ledcontrol" ]; then
     "/usr/lib/autostart/quirks/devices/Retroid Pocket Nova/bin/analog_sticks_ledcontrol" \
-      "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" </dev/null 2>/dev/null || true
-    return
+      "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" </dev/null 2>/dev/null
+    return $?
   fi
   if [ -x /usr/bin/analog_sticks_ledcontrol ]; then
-    /usr/bin/analog_sticks_ledcontrol "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" </dev/null 2>/dev/null || true
-    return
+    /usr/bin/analog_sticks_ledcontrol "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" </dev/null 2>/dev/null
+    return $?
   fi
   local base="/sys/devices/platform"
-  for n in 1 2 3 4; do
-    [ -w "${base}/multi-ledl${n}/leds/rgb:l${n}/brightness" ] && echo "${br}" > "${base}/multi-ledl${n}/leds/rgb:l${n}/brightness" 2>/dev/null || true
-    [ -w "${base}/multi-ledl${n}/leds/rgb:l${n}/multi_intensity" ] && echo "${lb} ${lg} ${lr}" > "${base}/multi-ledl${n}/leds/rgb:l${n}/multi_intensity" 2>/dev/null || true
-    [ -w "${base}/multi-ledr${n}/leds/rgb:r${n}/brightness" ] && echo "${br}" > "${base}/multi-ledr${n}/leds/rgb:r${n}/brightness" 2>/dev/null || true
-    [ -w "${base}/multi-ledr${n}/leds/rgb:r${n}/multi_intensity" ] && echo "${rb} ${rg} ${rr}" > "${base}/multi-ledr${n}/leds/rgb:r${n}/multi_intensity" 2>/dev/null || true
+  local side n dir value
+  for side in l r; do
+    if [[ "$side" == l ]]; then value="$lb $lg $lr"; else value="$rb $rg $rr"; fi
+    for n in 1 2 3 4; do
+      dir="$base/multi-led$side$n/leds/rgb:$side$n"
+      [[ -w "$dir/brightness" && -w "$dir/multi_intensity" ]] || return 1
+      echo "$value" > "$dir/multi_intensity" || return 1
+      echo "$br" > "$dir/brightness" || return 1
+    done
   done
+}
+
+# Phase comes from uptime so sleep and suspend do not accumulate drift.
+neon_frame() {
+  local br="$1" uptime="$2" whole fraction tick t u
+  whole="${uptime%.*}"
+  fraction="${uptime#*.}"
+  tick=$(( (10#$whole * 10 + 10#${fraction:0:1}) % 120 ))
+  t=$(( tick <= 60 ? tick : 120 - tick ))
+  u=$(( 60 - t ))
+  apply_raw_rgb "$br" "$((188 - 188*t/60))" "$((48 + 181*t/60))" 255 \
+                     "$((188 - 188*u/60))" "$((48 + 181*u/60))" 255
 }
 
 set_rocknix_led_mode() {
@@ -52,18 +68,12 @@ set_rgb() {
   local rr="${3:-157}" rg="${4:-78}" rb="${5:-221}"
   local lr="${6:-$rr}" lg="${7:-$rg}" lb="${8:-$rb}"
 
+  case "$mode" in static|off|battery|breathing|rainbow|neon) ;; *) return 1 ;; esac
+  local channel
+  for channel in "$br" "$rr" "$rg" "$rb" "$lr" "$lg" "$lb"; do
+    [[ "$channel" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( channel <= 255 )) || return 1
+  done
   stop_rgb_daemon
-
-  cat > "${CFG_DIR}/rgb.conf" <<EOF
-RGB_MODE="${mode}"
-RGB_BRIGHTNESS="${br}"
-RGB_R="${rr}"
-RGB_G="${rg}"
-RGB_B="${rb}"
-RGB_LR="${lr}"
-RGB_LG="${lg}"
-RGB_LB="${lb}"
-EOF
 
   case "${mode}" in
     off)
@@ -80,6 +90,20 @@ EOF
       set_rocknix_led_mode rgb
       systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
       apply_raw_rgb "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}"
+      ;;
+    neon)
+      set_rocknix_led_mode rgb
+      systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
+      local uptime
+      read -r uptime _ < /proc/uptime || return 1
+      neon_frame "$br" "$uptime" || return 1
+      (
+        while sleep 0.1; do
+          read -r uptime _ < /proc/uptime || break
+          neon_frame "$br" "$uptime" || break
+        done
+      ) 9>&- </dev/null >/dev/null 2>&1 &
+      echo $! > "${RGB_DAEMON_PID}" || { kill "$!"; return 1; }
       ;;
     breathing)
       set_rocknix_led_mode rgb
@@ -99,7 +123,7 @@ EOF
           step=$(( step + 1 ))
           sleep 0.08
         done
-      ) </dev/null >/dev/null 2>&1 &
+      ) 9>&- </dev/null >/dev/null 2>&1 &
       echo $! > "${RGB_DAEMON_PID}"
       ;;
     rainbow)
@@ -124,16 +148,37 @@ EOF
           hue=$(( hue + 6 ))
           sleep 0.09
         done
-      ) >/dev/null 2>&1 &
+      ) 9>&- >/dev/null 2>&1 &
       echo $! > "${RGB_DAEMON_PID}"
       ;;
-  esac
+  esac || return 1
+  local tmp="${CFG_DIR}/rgb.conf.$$"
+  cat > "$tmp" <<EOF || return 1
+RGB_MODE="${mode}"
+RGB_BRIGHTNESS="${br}"
+RGB_R="${rr}"
+RGB_G="${rg}"
+RGB_B="${rb}"
+RGB_LR="${lr}"
+RGB_LG="${lg}"
+RGB_LB="${lb}"
+EOF
+
+  mv -f "$tmp" "${CFG_DIR}/rgb.conf"
 }
 
 restore_rgb() {
   if [ -f "${CFG_DIR}/rgb.conf" ]; then
-    # shellcheck disable=SC1090
-    . "${CFG_DIR}/rgb.conf"
+    local key value RGB_MODE RGB_BRIGHTNESS RGB_R RGB_G RGB_B RGB_LR RGB_LG RGB_LB
+    while IFS='=' read -r key value; do
+      case "$key" in
+        RGB_MODE|RGB_BRIGHTNESS|RGB_R|RGB_G|RGB_B|RGB_LR|RGB_LG|RGB_LB)
+          value="${value#\"}"
+          printf -v "$key" '%s' "${value%\"}"
+          ;;
+      esac
+    done < "${CFG_DIR}/rgb.conf"
+    [[ -n "${RGB_MODE:-}" ]] || return 1
     set_rgb "${RGB_MODE:-static}" "${RGB_BRIGHTNESS:-180}" \
             "${RGB_R:-157}" "${RGB_G:-78}" "${RGB_B:-221}" \
             "${RGB_LR:-157}" "${RGB_LG:-78}" "${RGB_LB:-221}"
@@ -586,6 +631,11 @@ case "${CMD}" in
   brightness) set_brightness "${SUB}" ;;
   volume)     set_volume "${SUB}" ;;
   rgb)
+    # Serialize delayed boot restore and interactive writes.
+    if command -v flock >/dev/null; then
+      exec 9>/run/scarab-rgb.lock
+      flock -w 2 9 || exit 1
+    fi
     if [ "${SUB}" = "restore" ]; then
       restore_rgb
     else

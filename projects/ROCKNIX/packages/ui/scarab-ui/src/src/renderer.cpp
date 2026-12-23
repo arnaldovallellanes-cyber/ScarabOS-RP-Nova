@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <time.h>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -94,6 +95,8 @@ bool ScarabRenderer::loadFonts() {
         if (fs::exists(lp)) {
             logoTex_ = loadImageCached(lp);
             if (logoTex_) {
+                auto path = fs::path(lp).parent_path() / "scarab-splash.png";
+                if (fs::exists(path)) splashPath_ = path.string();
                 SDL_SetTextureBlendMode(logoTex_, SDL_BLENDMODE_ADD);
 #if SDL_VERSION_ATLEAST(2, 0, 12)
                 SDL_SetTextureScaleMode(logoTex_, SDL_ScaleModeLinear);
@@ -373,6 +376,56 @@ void ScarabRenderer::drawStylizedCartridge(int x, int y, int w, int h, const Rom
     }
 }
 
+// Linux boot time includes suspend, matching the RGB helper's /proc/uptime.
+static uint64_t bootMillis() {
+#ifdef CLOCK_BOOTTIME
+    timespec ts{};
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+        return uint64_t(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+#endif
+    return SDL_GetTicks();
+}
+
+void ScarabRenderer::drawIntro(uint32_t elapsed) {
+    if (elapsed >= UIState::introMs || splashPath_.empty()) return;
+    SDL_Texture* splash = loadImageCached(splashPath_);
+    if (!splash) {
+        splashPath_.clear();
+        return;
+    }
+    const float t = elapsed / float(UIState::introMs);
+    const float fade = std::clamp((1.f - t) / 0.31f, 0.f, 1.f);
+    SDL_SetTextureBlendMode(splash, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureAlphaMod(splash, uint8_t(255 * fade * fade * (3 - 2 * fade)));
+    SDL_RenderCopy(ren_, splash, nullptr, nullptr);
+
+    // Two light trails orbit the emblem. Keep the original boot art stationary.
+    SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_ADD);
+    const float intensity = std::sin(t * 3.14159265f) * fade;
+    for (int side : {-1, 1}) {
+        const auto color = side == 1 ? kCyberCyan : kMagenta;
+        for (int i = 0; i < 80; ++i) {
+            float a = t*5.3f - i*0.019f;
+            const float x = std::cos(a), y = std::sin(a);
+            const int px = w_/2 + int(side * 238 * x);
+            const int py = 378 + int(side * 220 * y);
+            const float power = (1.f - i/80.f) * intensity;
+            for (int r : {7, 3, 1}) {
+                SDL_Rect spot{px-r,py-r,2*r+1,2*r+1};
+                setColor(color, uint8_t((r == 1 ? 250 : r == 3 ? 54 : 10) * power));
+                SDL_RenderFillRect(ren_, &spot);
+            }
+        }
+        for (int i = 0; i < 42; ++i) {
+            const int x = w_/2 + side * int(235 + 460*t*t + (i*71)%350);
+            const int y = 378 + int(((i*79)%343 - 171) * (0.5f+t));
+            setColor(color, uint8_t(intensity * (60 + (i*37)%155)));
+            SDL_RenderDrawLine(ren_, x, y, x+side*(3+i%13), y);
+        }
+    }
+    SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
+}
+
 // Sample a few shared curves in logical pixels. No per-frame texture allocations.
 void ScarabRenderer::drawNeonFlow(int centerY, float phase) {
     constexpr int segments = 128;
@@ -493,7 +546,7 @@ void ScarabRenderer::drawCarouselScreen(const UIState& ui,
     const GameSystem& cur = systems[ui.highlightedSystem];
 
     const bool neon = !hw.amoledPureBlack;
-    const float phase = (SDL_GetTicks() % 48000u) * (6.2831853f / 12000.f);
+    const float phase = (bootMillis() % 48000u) * (6.2831853f / 12000.f);
     fillRect(0, 92, w_, h_-92, kPitchBlack, 255);
     if (neon) {
         fillGradientV(0, 92, w_, 320, {27, 8, 54}, kPitchBlack, 160);
@@ -937,7 +990,7 @@ void ScarabRenderer::drawRgbLightsModal(const UIState& ui, const HardwareStatus&
     fillRect(mx, my, mw, 6, kNeonPurple, 255);
 
     drawText(fontTitle_.get(), "RGB JOYSTICK LIGHTS STUDIO // RP NOVA", mx + 28, my + 20, kWhite, 255);
-    drawText(fontSmall_.get(), "Controls hardware Hall-Effect Left & Right Stick LEDs (analog_sticks_ledcontrol)",
+    drawText(fontSmall_.get(), hw.rgb.mode == RgbMode::NeonFlow ? "Neon Flow   /   12-second cycle   /   Editing colors returns to Static" : "Left and right stick lighting   /   Changes save automatically",
              mx + 28, my + 54, kNeonPurple, 230);
 
     // Live Dual Stick Ring Preview Box
@@ -950,7 +1003,13 @@ void ScarabRenderer::drawRgbLightsModal(const UIState& ui, const HardwareStatus&
         ? ColorRGB{static_cast<uint8_t>(hw.rgb.lr), static_cast<uint8_t>(hw.rgb.lg), static_cast<uint8_t>(hw.rgb.lb)}
         : rightCol;
 
-    uint8_t glowA = (hw.rgb.mode == RgbMode::Off) ? 20 : static_cast<uint8_t>(std::clamp(hw.rgb.brightness, 30, 255));
+    const bool flow = hw.rgb.mode == RgbMode::NeonFlow;
+    if (flow) {
+        const auto tick = bootMillis() / 100;
+        leftCol = flowColor(tick, true);
+        rightCol = flowColor(tick, false);
+    }
+    uint8_t glowA = static_cast<uint8_t>(std::clamp(hw.rgb.brightness, 0, 255));
     auto drawStickPreview = [&](int cx, int cy, ColorRGB col, const std::string& label) {
         if (hw.rgb.mode != RgbMode::Off) {
             drawCircle(cx, cy, 66, col, static_cast<uint8_t>(glowA / 4), true);
@@ -971,13 +1030,13 @@ void ScarabRenderer::drawRgbLightsModal(const UIState& ui, const HardwareStatus&
     int brPct = (hw.rgb.brightness * 100) / 255;
     std::vector<std::pair<std::string, std::string>> items = {
         {"Lighting Mode / Effect", HardwareController::rgbModeName(hw.rgb.mode)},
-        {"Color Preset", HardwareController::rgbPresetName(hw.rgb.presetIndex)},
+        {"Color Preset", flow ? "VIOLET / CYAN" : HardwareController::rgbPresetName(hw.rgb.presetIndex)},
         {"LED Brightness", std::to_string(brPct) + " % (" + std::to_string(hw.rgb.brightness) + "/255)"},
         {"Red Channel (R)", std::to_string(hw.rgb.r) + " / 255"},
         {"Green Channel (G)", std::to_string(hw.rgb.g) + " / 255"},
         {"Blue Channel (B)", std::to_string(hw.rgb.b) + " / 255"},
-        {"Left / Right Stick Sync", hw.rgb.dualTone ? "DUAL-TONE (L PURPLE / R CUSTOM)" : "SYNCED (BOTH STICKS)"},
-        {"Turn Off All Stick Lights", "SET BRIGHTNESS 0"},
+        {"Left / Right Stick Sync", flow ? "OPPOSITE PHASE" : hw.rgb.dualTone ? "DUAL-TONE (L PURPLE / R CUSTOM)" : "SYNCED (BOTH STICKS)"},
+        {"Turn Off All Stick Lights", "KEEP SAVED BRIGHTNESS"},
         {"Apply & Save RGB Settings", "WRITE TO RP NOVA HARDWARE"}
     };
 
@@ -1360,6 +1419,7 @@ void ScarabRenderer::render(const UIState& ui,
     }
 
     drawToast(ui);
+    if (ui.introActive) drawIntro(SDL_GetTicks() - ui.introStart);
     SDL_RenderPresent(ren_);
 }
 

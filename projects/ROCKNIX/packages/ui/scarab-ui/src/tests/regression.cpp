@@ -57,6 +57,20 @@ int main() {
     assert(unwritable.state().favorites.empty());
     fs::remove(game.absolutePath);
     assert(!EmulatorLauncher::launch(systems.at(3), game).ok);
+    auto rgbPath = root / "rgb.conf";
+    RgbState rgb;
+    std::ofstream(rgbPath) << "RGB_MODE=\"neon\"\nRGB_BRIGHTNESS=\"151\"\n"
+        "RGB_R=\"7\"\nRGB_G=\"8\"\nRGB_B=\"9\"\nRGB_LR=\"10\"\nRGB_LG=\"11\"\nRGB_LB=\"12\"\n";
+    assert(HardwareController::loadRgb(rgb, rgbPath.string()));
+    assert(rgb.dualTone && rgb.lr == 10 && rgb.mode == RgbMode::NeonFlow && rgb.brightness == 151);
+    std::ofstream(rgbPath) << "RGB_MODE=\"static\"\nRGB_G=\"999\"\n";
+    assert(!HardwareController::loadRgb(rgb, rgbPath.string()));
+    assert(rgb.mode == RgbMode::NeonFlow && rgb.g == 8);
+    for (int t = 0; t < 120; ++t) {
+        const auto l = flowColor(t, true), r = flowColor(t+60, false);
+        assert(l.r == r.r && l.g == r.g && l.b == 255 && r.b == 255);
+    }
+    assert(flowColor(32, false).r == 88 && flowColor(32, true).g == 132);
     HardwareController ctl;
     HardwareStatus h;
     if (!fs::exists("/usr/bin/scarab-hwctl")) {
