@@ -25,7 +25,8 @@ constexpr ColorRGB kPitchBlack  = {0, 0, 0};
 constexpr ColorRGB kSurface     = {18, 18, 22};
 constexpr ColorRGB kSurfaceAlt  = {28, 20, 42};
 constexpr ColorRGB kBorderDim   = {44, 44, 52};
-constexpr ColorRGB kNeonPurple  = {168, 85, 247};
+constexpr ColorRGB kNeonPurple  = {188, 98, 255};
+constexpr ColorRGB kMagenta     = {255, 70, 221};
 constexpr ColorRGB kCyberCyan   = {0, 229, 255};
 constexpr ColorRGB kWhite       = {245, 245, 248};
 constexpr ColorRGB kTextDim     = {150, 150, 165};
@@ -85,7 +86,7 @@ bool ScarabRenderer::loadFonts() {
     // Load high-res anti-aliased Scarab logo PNG if present
     const char* logoCandidates[] = {
         "/usr/share/scarab/scarab-logo.png",
-        "/home/antigravity/Scarab/linux/assets/scarab-logo.png",
+        "/usr/local/share/scarab/scarab-logo.png",
         "assets/scarab-logo.png",
         "../assets/scarab-logo.png"
     };
@@ -93,7 +94,10 @@ bool ScarabRenderer::loadFonts() {
         if (fs::exists(lp)) {
             logoTex_ = loadImageCached(lp);
             if (logoTex_) {
-                SDL_SetTextureBlendMode(logoTex_, SDL_BLENDMODE_BLEND);
+                SDL_SetTextureBlendMode(logoTex_, SDL_BLENDMODE_ADD);
+#if SDL_VERSION_ATLEAST(2, 0, 12)
+                SDL_SetTextureScaleMode(logoTex_, SDL_ScaleModeLinear);
+#endif
                 break;
             }
         }
@@ -369,13 +373,49 @@ void ScarabRenderer::drawStylizedCartridge(int x, int y, int w, int h, const Rom
     }
 }
 
+// Sample a few shared curves in logical pixels. No per-frame texture allocations.
+void ScarabRenderer::drawNeonFlow(int centerY, float phase) {
+    constexpr int segments = 128;
+    SDL_Point points[segments + 1];
+    SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_ADD);
+    for (int strand = 0; strand < 16; ++strand) {
+        const float t = strand / 15.f;
+        const ColorRGB color = t < 0.5f
+            ? ColorRGB{uint8_t(255 - 180*t), uint8_t(46 + 50*t), 245}
+            : ColorRGB{uint8_t(320 - 300*t), uint8_t(320*t - 70), 255};
+        for (int j = 0; j <= segments; ++j) {
+            const float x = float(j) / segments;
+            const float y = 44.f * std::sin(8.f*x + phase + 1.8f*t)
+                          + 26.f * std::sin(13.f*x - phase*0.75f - 2.f*t)
+                          + (t - 0.5f) * 52.f;
+            points[j] = {j*w_/segments, centerY + int(y)};
+        }
+        const bool edge = strand == 0 || strand == 15;
+        setColor(color, edge ? 210 : 88);
+        SDL_RenderDrawLines(ren_, points, segments+1);
+        if (edge) {
+            for (int dy : {-2, -1, 1, 2}) {
+                for (auto& pt : points) pt.y += dy;
+                setColor(color, std::abs(dy) == 1 ? 90 : 40);
+                SDL_RenderDrawLines(ren_, points, segments+1);
+                for (auto& pt : points) pt.y -= dy;
+            }
+        }
+    }
+    SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
+}
+
 void ScarabRenderer::drawTopHud(const UIState& ui, const HardwareStatus& hw, ColorRGB accent) {
     fillRect(0, 0, w_, 92, kPitchBlack, 240);
-    fillRect(0, 91, w_, 1, accent, 90);
+    for (int i = 0; i < 64; ++i) {
+        float t = i / 63.f;
+        fillRect(i*w_/64, 90, w_/64, 2,
+                 {uint8_t(250-240*t), uint8_t(45+186*t), 255}, 190);
+    }
 
     drawScarabLogo(24, 12, 68);
     drawText(fontTitle_.get(), "SCARAB OS", 104, 18, kWhite, 255);
-    drawText(fontSmall_.get(), hw.deviceModel + "  //  " + hw.socName, 104, 52, accent, 235);
+    drawText(fontSmall_.get(), "RETROID POCKET NOVA", 104, 52, kCyberCyan, 235);
 
     int rx = w_ - 24;
     auto drawPill = [&](const std::string& label, ColorRGB bg, ColorRGB fg, ColorRGB border) {
@@ -452,21 +492,24 @@ void ScarabRenderer::drawCarouselScreen(const UIState& ui,
     if (systems.empty()) return;
     const GameSystem& cur = systems[ui.highlightedSystem];
 
-    if (!hw.amoledPureBlack) {
-        fillGradientV(0, 92, w_, h_ - 92, cur.bgGradStart, kPitchBlack, 120);
-    } else {
-        fillRect(0, 92, w_, h_ - 92, kPitchBlack, 255);
-        fillGradientV(0, 92, w_, 140, cur.bgGradStart, kPitchBlack, 95);
+    const bool neon = !hw.amoledPureBlack;
+    const float phase = (SDL_GetTicks() % 48000u) * (6.2831853f / 12000.f);
+    fillRect(0, 92, w_, h_-92, kPitchBlack, 255);
+    if (neon) {
+        fillGradientV(0, 92, w_, 320, {27, 8, 54}, kPitchBlack, 160);
+        drawNeonFlow(510, phase);
     }
+    drawTopHud(ui, hw, kCyberCyan);
+    drawTextCentered(fontSmall_.get(), "S Y S T E M S     /     " +
+                     std::to_string(ui.highlightedSystem + 1) + "  OF  " + std::to_string(systems.size()),
+                     w_ / 2, 137, kCyberCyan, 240);
 
-    drawTopHud(ui, hw, cur.signatureColor);
-    drawTextCentered(fontSmall_.get(), "SELECT SECTOR CONSOLE  //  " + cur.generation,
-                     w_ / 2, 138, kTextDim, 210);
-
-    const int cardBaseW = 340, cardBaseH = 228, cardSpacing = 380, centerY = 340;
+    const int cardBaseW = 352, cardBaseH = 224, cardSpacing = 392, centerY = 324;
     for (int i = 0; i < static_cast<int>(systems.size()); ++i) {
         float offset = static_cast<float>(i) - ui.carouselAnimIndex;
-        if (std::fabs(offset) > 2.6f) continue;
+        const float total = float(systems.size());
+        offset -= std::round(offset / total) * total;
+        if (std::fabs(offset) > 2.3f) continue;
 
         bool focused = (i == ui.highlightedSystem);
         float scale = focused ? 1.12f : std::max(0.84f, 0.96f - std::fabs(offset) * 0.08f);
@@ -478,21 +521,24 @@ void ScarabRenderer::drawCarouselScreen(const UIState& ui,
         const auto& s = systems[i];
         uint8_t alpha = focused ? 255 : 165;
 
-        fillGradientV(cx, cy, cw, ch, s.bgGradStart, s.bgGradEnd, alpha);
-        if (focused) {
-            drawBorder(cx - 4, cy - 4, cw + 8, ch + 8, 2, s.signatureColor, 90);
-            drawBorder(cx, cy, cw, ch, 3, s.signatureColor, 255);
-        } else {
-            drawBorder(cx, cy, cw, ch, 1, kBorderDim, 180);
+        if (focused && neon) {
+            for (int r = 2; r <= 18; r += 2)
+                drawBorder(cx-r, cy-r, cw+2*r, ch+2*r, 2, kNeonPurple, 58-3*r);
         }
-        fillRect(cx + 3, cy + 3, cw - 6, 6, s.signatureColor, focused ? 255 : 130);
-
-        drawText(fontSmall_.get(), s.generation, cx + 20, cy + 22, s.signatureColor, alpha);
+        fillGradientV(cx, cy, cw, ch, focused ? ColorRGB{57, 17, 90} : s.bgGradStart,
+                      {9, 7, 17}, focused ? 255 : 195);
+        drawBorder(cx, cy, cw, ch, focused ? 2 : 1, focused ? kNeonPurple : kBorderDim, 230);
+        if (focused) {
+            fillRect(cx, cy, 74, 4, kMagenta, 255);
+            fillRect(cx + cw - 74, cy + ch - 4, 74, 4, kCyberCyan, 255);
+            drawScarabLogo(cx + cw - 116, cy + ch/2 - 52, 96);
+        }
+        drawText(fontSmall_.get(), s.generation, cx + 20, cy + 22, focused ? kCyberCyan : kTextDim, alpha);
         int yw = measureText(fontSmall_.get(), s.releaseYear);
         drawText(fontSmall_.get(), s.releaseYear, cx + cw - yw - 20, cy + 22, kTextDim, alpha);
 
         drawTextClipped(focused ? fontTitle_.get() : fontBody_.get(), s.shortLogo,
-                        cx + 20, cy + ch / 2 - 26, cw - 40, kWhite, alpha);
+                        cx + 20, cy + ch / 2 - 26, focused ? cw - 130 : cw - 40, kWhite, alpha);
         drawTextClipped(fontSmall_.get(), s.manufacturer,
                         cx + 20, cy + ch / 2 + 12, cw - 40, kTextDim, alpha);
 
@@ -504,47 +550,48 @@ void ScarabRenderer::drawCarouselScreen(const UIState& ui,
         fillRect(cx + 14, cy + ch - 46, cw - 28, 32, {10, 10, 14}, 210);
         drawText(fontSmall_.get(), countStr, cx + 22, cy + ch - 39, kWhite, alpha);
         int ew = measureText(fontSmall_.get(), emu.badge);
-        drawText(fontSmall_.get(), emu.badge, cx + cw - ew - 22, cy + ch - 39, s.signatureColor, alpha);
+        drawText(fontSmall_.get(), emu.badge, cx + cw - ew - 22, cy + ch - 39, focused ? kCyberCyan : kTextDim, alpha);
     }
 
-    int detailY = 515;
+    int detailY = 605;
     drawTextCentered(fontHero_.get(), cur.name, w_ / 2, detailY, kWhite, 255);
     drawTextCentered(fontSmall_.get(),
-                     "RELEASE: " + cur.releaseYear + "  |  MANUFACTURER: " + cur.manufacturer +
-                     "  |  FOLDER: /storage/roms/" + cur.romFolder,
+                     cur.manufacturer + "    /    " + cur.releaseYear + "    /    " + cur.generation,
                      w_ / 2, detailY + 52, kTextDim, 220);
 
     const auto& activeEmu = cur.emulators[std::clamp(cur.selectedEmulatorIdx, 0, static_cast<int>(cur.emulators.size()) - 1)];
-    int boxW = 680, boxH = 128, boxX = (w_ - boxW) / 2, boxY = detailY + 95;
+    int boxW = 656, boxH = 112, boxX = (w_ - boxW) / 2, boxY = detailY + 86;
     fillRect(boxX, boxY, boxW, boxH, kSurface, 245);
-    drawBorder(boxX, boxY, boxW, boxH, 2, cur.signatureColor, 180);
+    drawBorder(boxX, boxY, boxW, boxH, 1, kBorderDim, 200);
+    fillRect(boxX, boxY, 4, boxH, kNeonPurple, 255);
 
-    drawText(fontSmall_.get(), "ACTIVE MODERN EMULATOR ENGINE", boxX + 24, boxY + 18, cur.signatureColor, 255);
-    drawText(fontTitle_.get(), activeEmu.displayName, boxX + 24, boxY + 46, kWhite, 255);
+    drawText(fontSmall_.get(), "ACTIVE EMULATOR", boxX + 24, boxY + 14, kCyberCyan, 255);
+    drawText(fontTitle_.get(), activeEmu.displayName, boxX + 24, boxY + 36, kWhite, 255);
 
-    std::string statusLine = ui.totalScannedRoms > 0
-        ? ("STORAGE LINKED | " + std::to_string(ui.totalScannedRoms) + " PHYSICAL ROMS DETECTED")
-        : "READY FOR ROMS | DROP GAMES IN /storage/roms/" + cur.romFolder + " (DEMO SHOWCASE ACTIVE)";
-    drawTextClipped(fontSmall_.get(), statusLine, boxX + 24, boxY + 90, boxW - 48, kTextDim, 220);
+    std::string statusLine = (ui.demoModeActive ? "DEMO   /   " : "") +
+        std::to_string(ui.totalScannedRoms) + (ui.totalScannedRoms == 1 ? " game" : " games") +
+        " in library     |     /storage/roms/" + cur.romFolder;
+    drawTextClipped(fontSmall_.get(), statusLine, boxX + 24, boxY + 78, boxW - 48, kTextDim, 220);
 
     int dotTotal = static_cast<int>(systems.size());
     int dotStep = 18;
     int dotsStartX = w_ / 2 - (dotTotal * dotStep) / 2;
-    int dotY = h_ - 96;
+    int dotY = h_ - 112;
     for (int i = 0; i < dotTotal; ++i) {
         bool act = (i == ui.highlightedSystem);
         fillRect(dotsStartX + i * dotStep, dotY, act ? 14 : 6, 6,
-                 act ? cur.signatureColor : kBorderDim, act ? 255 : 180);
+                 act ? kCyberCyan : kBorderDim, act ? 255 : 180);
     }
 
     fillRect(0, h_ - 62, w_, 62, {8, 8, 10}, 245);
     fillRect(0, h_ - 62, w_, 1, kBorderDim, 160);
     int fx = 30;
-    drawFooterHint(fx, h_ - 44, "A", "OPEN CATALOG", cur.signatureColor);
-    drawFooterHint(fx, h_ - 44, "L1/R1", "JUMP 4", cur.signatureColor);
-    drawFooterHint(fx, h_ - 44, "SELECT", "SWITCH EMU", cur.signatureColor);
-    drawFooterHint(fx, h_ - 44, "X", "RESCAN", cur.signatureColor);
-    drawFooterHint(fx, h_ - 44, "START / M1", "SCARAB SETTINGS", cur.signatureColor);
+    drawFooterHint(fx, h_ - 44, "A", "OPEN", kCyberCyan);
+    drawFooterHint(fx, h_ - 44, "L1/R1", "JUMP", kNeonPurple);
+    drawFooterHint(fx, h_ - 44, "SELECT", "EMULATOR", kCyberCyan);
+    drawFooterHint(fx, h_ - 44, "X", "RESCAN", kNeonPurple);
+    drawFooterHint(fx, h_ - 44, "R3", neon ? "PURE BLACK" : "NEON FLOW", kCyberCyan);
+    drawFooterHint(fx, h_ - 44, "START", "SETTINGS", kNeonPurple);
 }
 
 void ScarabRenderer::drawGameListScreen(const UIState& ui,
@@ -552,7 +599,7 @@ void ScarabRenderer::drawGameListScreen(const UIState& ui,
                                         const std::vector<RomEntry>& games,
                                         const HardwareStatus& hw) {
     fillRect(0, 92, w_, h_ - 92, kPitchBlack, 255);
-    drawTopHud(ui, hw, sys.signatureColor);
+    drawTopHud(ui, hw, kCyberCyan);
 
     const int leftW = static_cast<int>(w_ * 0.56f);
     const int contentY = 108, contentH = h_ - 178;
@@ -589,7 +636,7 @@ void ScarabRenderer::drawGameListScreen(const UIState& ui,
             int rx = 30, rw = leftW - 54;
 
             fillRect(rx, ry, rw, rowH, focused ? kSurfaceAlt : kSurface, 250);
-            drawBorder(rx, ry, rw, rowH, focused ? 2 : 1, focused ? sys.signatureColor : kBorderDim, focused ? 255 : 180);
+            drawBorder(rx, ry, rw, rowH, focused ? 2 : 1, focused ? kCyberCyan : kBorderDim, focused ? 255 : 180);
 
             fillRect(rx + 12, ry + 13, 48, 48, sys.signatureColor, focused ? 65 : 35);
             drawBorder(rx + 12, ry + 13, 48, 48, 1, sys.signatureColor, focused ? 220 : 110);
@@ -602,7 +649,7 @@ void ScarabRenderer::drawGameListScreen(const UIState& ui,
 
             int yw = measureText(fontSmall_.get(), g.releaseYear);
             drawText(fontSmall_.get(), g.releaseYear, rx + rw - yw - 18, ry + 27,
-                     focused ? sys.signatureColor : kTextDim, 235);
+                     focused ? kCyberCyan : kTextDim, 235);
         }
     }
 
@@ -679,8 +726,8 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
     fillRect(mx, my, mw, 6, kNeonPurple, 255);
 
     drawScarabLogo(mx + 22, my + 16, 52);
-    drawText(fontTitle_.get(), "SCARAB OS // RP NOVA MENU", mx + 86, my + 18, kWhite, 255);
-    drawText(fontSmall_.get(), "ROMs | Emulators | Updates | Network | RGB | Controls", mx + 86, my + 52, kNeonPurple, 230);
+    drawText(fontTitle_.get(), "SCARAB OS   /   QUICK MENU", mx + 86, my + 18, kWhite, 255);
+    drawText(fontSmall_.get(), "RETROID POCKET NOVA", mx + 86, my + 52, kNeonPurple, 230);
 
     std::string netSummary = hw.net.airplaneMode ? "AIRPLANE ON"
                            : (!hw.net.activeSsid.empty() ? ("WIFI: " + hw.net.activeSsid) : "OPEN NETWORK >");
@@ -702,7 +749,7 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
         {"Active Cooling Fan", HardwareController::fanProfileName(hw.fanProfile)},
         {"Display Brightness", std::to_string(hw.brightnessPercent) + " %"},
         {"Audio Volume", std::to_string(hw.volumePercent) + " %"},
-        {"AMOLED Pure Black Mode", hw.amoledPureBlack ? "PURE #000000 ON" : "AMBIENT GLOW"},
+        {"Appearance", hw.amoledPureBlack ? "PURE BLACK" : "NEON FLOW"},
         {"Rescan /storage/roms", "REFRESH LIBRARY"},
         {"Switch to EmulationStation", "FALLBACK UI"},
         {"Sleep (SM8550 Deep Suspend)", "SUSPEND NOW"},
@@ -723,6 +770,7 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
         fillRect(mx + 22, iy, mw - 44, rowH, sel ? kSurfaceAlt : ColorRGB{18, 18, 24}, 250);
         drawBorder(mx + 22, iy, mw - 44, rowH, sel ? 2 : 1, sel ? accent : kBorderDim, sel ? 255 : 140);
 
+        if (sel) fillRect(mx + 22, iy, 5, rowH, kMagenta, 255);
         drawText(fontBody_.get(), items[i].first, mx + 36, iy + 10, kWhite, 255);
         int vw = measureText(fontSmall_.get(), items[i].second);
         drawText(fontSmall_.get(), items[i].second, mx + mw - vw - 36, iy + 13,

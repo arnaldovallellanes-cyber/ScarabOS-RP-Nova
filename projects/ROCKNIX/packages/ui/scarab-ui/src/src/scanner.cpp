@@ -100,7 +100,9 @@ void RomScanner::loadState() {
         std::string key = line.substr(0, eq);
         std::string val = line.substr(eq + 1);
 
-        if (key.rfind("fav:", 0) == 0 && val == "0") {
+        if (key == "appearance") {
+            state_.pureBlack = val == "black";
+        } else if (key.rfind("fav:", 0) == 0 && val == "0") {
             state_.unfavorited.insert(key.substr(4));
         } else if (key.rfind("fav:", 0) == 0 && val == "1") {
             state_.favorites.insert(key.substr(4));
@@ -125,6 +127,7 @@ bool RomScanner::saveState() const {
         out.exceptions(std::ios::failbit | std::ios::badbit);
         out.open(tmp, std::ios::trunc);
         out << "# ScarabOS Persistent Library State\n";
+        out << "appearance=" << (state_.pureBlack ? "black" : "neon") << "\n";
         for (const auto& id : state_.unfavorited) out << "fav:" << id << "=0\n";
         for (const auto& id : state_.favorites) {
             out << "fav:" << id << "=1\n";
@@ -349,6 +352,14 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
     }
 
     return totalFound;
+}
+
+bool RomScanner::setPureBlack(bool value) {
+    const bool previous = state_.pureBlack;
+    state_.pureBlack = value;
+    if (saveState()) return true;
+    state_.pureBlack = previous;
+    return false;
 }
 
 bool RomScanner::setFavorite(const std::string& romId, bool value) {

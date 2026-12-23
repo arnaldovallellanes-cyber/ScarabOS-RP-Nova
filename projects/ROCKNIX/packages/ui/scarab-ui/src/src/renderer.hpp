@@ -82,6 +82,7 @@ private:
     void drawTextClipped(const FontAtlas* font, const std::string& text, int x, int y, int maxW, ColorRGB c, uint8_t alpha = 255);
     void drawTextWrapped(const FontAtlas* font, const std::string& text, int x, int y, int maxW, int maxLines, int lineH, ColorRGB c, uint8_t alpha = 255);
 
+    void drawNeonFlow(int centerY, float phase);
     void drawScarabLogo(int x, int y, int size);
     void drawStylizedCartridge(int x, int y, int w, int h, const RomEntry& rom, ColorRGB sig);
     SDL_Texture* loadImageCached(const std::string& path);

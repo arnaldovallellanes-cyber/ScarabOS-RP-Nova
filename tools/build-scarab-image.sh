@@ -198,6 +198,10 @@ if mdir -i "${OUT_RAW}@@${PART1_OFFSET}" ::SYSTEM.md5 >/dev/null 2>&1; then
   mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" "${WORK_DIR}/extract/SYSTEM.md5" ::SYSTEM.md5
 fi
 
+# Early framebuffer splash is read from the boot partition before Sway starts.
+bash "${REPO_ROOT}/tools/install-scarab-splash.sh" "${OUT_RAW}" "${PART1_OFFSET}" \
+  "${SQFS_ROOT}/usr/share/scarab/scarab-splash.png"
+
 # Update OpenABL/systemd-boot menu display title to ScarabOS (preserve boot=LABEL=ROCKNIX)
 if mdir -i "${OUT_RAW}@@${PART1_OFFSET}" ::loader/entries/rocknix.conf >/dev/null 2>&1; then
   mcopy -o -i "${OUT_RAW}@@${PART1_OFFSET}" ::loader/entries/rocknix.conf "${WORK_DIR}/extract/rocknix.conf"

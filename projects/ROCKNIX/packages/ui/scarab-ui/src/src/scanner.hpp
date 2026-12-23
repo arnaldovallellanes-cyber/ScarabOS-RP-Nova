@@ -9,6 +9,7 @@
 namespace scarab {
 
 struct PersistedState {
+    bool pureBlack = false;
     std::set<std::string> favorites, unfavorited;
     std::map<std::string, int> playCounts;
     std::map<std::string, std::string> systemEmulatorOverride;
@@ -28,6 +29,7 @@ public:
                 std::map<std::string, std::vector<RomEntry>>& outBySystem,
                 bool includeDemoWhenEmpty = true);
 
+    bool setPureBlack(bool value);
     bool setFavorite(const std::string& romId, bool value);
     bool incrementPlayCount(const std::string& romId);
     void setSystemEmulatorOverride(const std::string& systemTag, const std::string& emuId);

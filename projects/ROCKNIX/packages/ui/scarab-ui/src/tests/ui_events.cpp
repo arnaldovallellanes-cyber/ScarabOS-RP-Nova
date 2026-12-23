@@ -36,6 +36,7 @@ int main() {
         press(SDLK_x);
         SDL_Delay(600);
         press(SDLK_y);
+        press(SDLK_r);
         press(SDLK_F10);
     });
     int rc = scarab_main(6, argv);
@@ -44,6 +45,7 @@ int main() {
     std::string saved((std::istreambuf_iterator<char>(file)), {});
     assert(rc == 0 && saved.find("fav:ports_") != std::string::npos);
     assert(saved.find("=0\n") != std::string::npos);
+    assert(saved.find("appearance=black") != std::string::npos);
     assert(saved.find("plays:") == std::string::npos);
     fs::remove_all(root);
     std::cout << "SDL scan, favorite removal and failed launch passed\n";

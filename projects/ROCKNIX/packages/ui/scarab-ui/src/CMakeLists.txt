@@ -42,3 +42,6 @@ if(SCARAB_STATIC_STDLIB)
 endif()
 
 install(TARGETS scarab-ui RUNTIME DESTINATION bin)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/scarab-logo.png")
+    install(FILES assets/scarab-logo.png assets/scarab-splash.png DESTINATION share/scarab)
+endif()

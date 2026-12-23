@@ -186,7 +186,7 @@ struct HardwareStatus {
     std::string lastImportSummary = "Insert USB drive or enable WebDrop";
     int rpNovaScale = 3; // 1x..4x (3x = 960p native 4:3)
     bool gamepadConnected = true;
-    bool amoledPureBlack = true;
+    bool amoledPureBlack = false;
 };
 
 struct LaunchResult {

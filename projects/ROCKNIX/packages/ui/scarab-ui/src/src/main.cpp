@@ -170,6 +170,7 @@ int main(int argc, char* argv[]) {
 
     HardwareController hwCtl;
     HardwareStatus hw;
+    hw.amoledPureBlack = scanner.state().pureBlack;
     if (!screenshotPath.empty()) {
         hwCtl.poll(hw);
     }
@@ -397,6 +398,14 @@ int main(int argc, char* argv[]) {
         std::string label = action == Power::Off ? "Power off" :
                             action == Power::Reboot ? "Restart" : "Switch to ES";
         showToast(ui, label + "? A: confirm / B: cancel", 5000);
+    };
+    auto toggleTheme = [&]() {
+        if (!scanner.setPureBlack(!hw.amoledPureBlack)) {
+            showToast(ui, "Could not save appearance");
+            return;
+        }
+        hw.amoledPureBlack = scanner.state().pureBlack;
+        showToast(ui, hw.amoledPureBlack ? "Pure Black" : "Neon Flow");
     };
     auto handleAction = [&](Action act) {
         if (act == Action::None) return;
@@ -777,8 +786,7 @@ int main(int argc, char* argv[]) {
                             submit([dir](auto& ctl, auto& h) { return ctl.adjustVolume(h, dir * 10); });
                             break;
                         case 11:
-                            hw.amoledPureBlack = !hw.amoledPureBlack;
-                            showToast(ui, hw.amoledPureBlack ? "AMOLED Pure Black #000000 Enabled" : "AMOLED Ambient Glow Enabled");
+                            toggleTheme();
                             break;
                         case 12:
                             startScan();
@@ -848,8 +856,7 @@ int main(int argc, char* argv[]) {
 
                     break;
                 case Action::R3:
-                    hw.amoledPureBlack = !hw.amoledPureBlack;
-                    showToast(ui, "Scarab Amolith AMOLED Calibration Updated");
+                    toggleTheme();
                     break;
                 default: break;
             }
@@ -894,8 +901,7 @@ int main(int argc, char* argv[]) {
                     break;
                 }
                 case Action::R3:
-                    hw.amoledPureBlack = !hw.amoledPureBlack;
-                    showToast(ui, "Scarab Amolith AMOLED Calibration Updated");
+                    toggleTheme();
                     break;
                 case Action::X:
                     startScan();
@@ -1031,6 +1037,8 @@ int main(int argc, char* argv[]) {
 
         float targetIdx = static_cast<float>(ui.highlightedSystem);
         float diff = targetIdx - ui.carouselAnimIndex;
+        const float total = float(systems.size());
+        diff -= std::round(diff / total) * total;
         if (std::fabs(diff) > 0.005f) ui.carouselAnimIndex += diff * 0.22f;
         else ui.carouselAnimIndex = targetIdx;
 
