@@ -65,7 +65,9 @@ private:
     std::unique_ptr<FontAtlas> fontTitle_;
     std::unique_ptr<FontAtlas> fontHero_;
     SDL_Texture* logoTex_ = nullptr;
-    std::map<std::string, SDL_Texture*> imageCache_;
+    struct Image { SDL_Texture* texture; uint64_t bytes, used; };
+    std::map<std::string, Image> imageCache_;
+    uint64_t imageBytes_ = 0, imageTick_ = 0;
 
     void setColor(ColorRGB c, uint8_t alphaOverride = 255);
     void fillRect(int x, int y, int w, int h, ColorRGB c, uint8_t alpha = 255);

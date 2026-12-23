@@ -127,44 +127,13 @@ void HardwareController::poll(HardwareStatus& status) {
         status.webdropRunning = (wd.find("RUNNING") != std::string::npos);
     }
 
-    // Detect already-staged OTA image in /storage/.update/
-    if (fs::exists("/storage/.update")) {
-        std::error_code ec;
-        for (const auto& e : fs::directory_iterator("/storage/.update", ec)) {
-            std::string fn = e.path().filename().string();
-            if (fn.find(".img.gz") != std::string::npos || fn.find(".tar") != std::string::npos) {
-                status.update.staged = true;
-                break;
-            }
-        }
-    }
 
-    // Consume background boot update check cache if UI hasn't checked yet
-    if (status.update.status == "NOT CHECKED" && fs::exists("/tmp/scarab-update-cache.txt")) {
-        std::ifstream cin("/tmp/scarab-update-cache.txt");
-        std::string line;
-        while (std::getline(cin, line)) {
-            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
-            auto eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            std::string k = line.substr(0, eq);
-            std::string v = line.substr(eq + 1);
-            if (k == "STATUS") status.update.status = v;
-            else if (k == "CURRENT") status.update.currentVersion = v;
-            else if (k == "LATEST") status.update.latestTag = v;
-            else if (k == "TITLE") status.update.releaseTitle = v;
-            else if (k == "DATE") status.update.publishedDate = v;
-            else if (k == "AVAILABLE") status.update.updateAvailable = (v == "1");
-            else if (k == "ASSET_NAME") status.update.assetName = v;
-            else if (k == "ASSET_MB") { try { status.update.assetMb = std::stoi(v); } catch (...) {} }
-            else if (k == "ASSET_URL") status.update.assetUrl = v;
-        }
-    }
 }
 
 void HardwareController::pollNetwork(HardwareStatus& status) {
     std::string out = runHwCtlOutput("net status");
-    if (out.empty()) return;
+    status.net.known = out.find("WIFI=") != std::string::npos;
+    if (!status.net.known) return;
 
     std::istringstream iss(out);
     std::string line;
@@ -196,7 +165,7 @@ bool HardwareController::runHwCtl(const std::string& args) const {
 std::string HardwareController::runHwCtlOutput(const std::string& args) const {
     if (!fs::exists("/usr/bin/scarab-hwctl")) return "";
     int sec = 4;
-    if (args.rfind("update download", 0) == 0) sec = 900;
+    if (args == "net status") sec = 8;
     else if (args.rfind("roms import-usb", 0) == 0) sec = 180;
     else if (args.rfind("update check", 0) == 0 || args.rfind("net scan", 0) == 0) sec = 12;
     std::string cmd = "timeout " + std::to_string(sec) + " /usr/bin/scarab-hwctl " + args + " </dev/null 2>/dev/null";
@@ -207,11 +176,12 @@ std::string HardwareController::runHwCtlOutput(const std::string& args) const {
     while (fgets(buf, sizeof(buf), pipe) != nullptr) {
         result += buf;
     }
-    pclose(pipe);
+    if (pclose(pipe) != 0) return {};
     return result;
 }
 
 std::string HardwareController::setPowerProfile(HardwareStatus& status, PowerProfile profile) {
+    const auto previous = status;
     status.powerProfile = profile;
     const char* arg = "performance";
     switch (profile) {
@@ -220,11 +190,15 @@ std::string HardwareController::setPowerProfile(HardwareStatus& status, PowerPro
         case PowerProfile::Performance: arg = "performance"; break;
         case PowerProfile::Overdrive: arg = "overdrive"; break;
     }
-    runHwCtl(std::string("power ") + arg);
+    if (!runHwCtl(std::string("power ") + arg)) {
+        status = previous;
+        return "Hardware command failed";
+    }
     return std::string("SM8550 Profile: ") + powerProfileName(profile);
 }
 
 std::string HardwareController::setFanProfile(HardwareStatus& status, FanProfile profile) {
+    const auto previous = status;
     status.fanProfile = profile;
     const char* arg = "auto";
     switch (profile) {
@@ -233,29 +207,45 @@ std::string HardwareController::setFanProfile(HardwareStatus& status, FanProfile
         case FanProfile::Cool: arg = "cool"; break;
         case FanProfile::Max: arg = "max"; break;
     }
-    runHwCtl(std::string("fan ") + arg);
+    if (!runHwCtl(std::string("fan ") + arg)) {
+        status = previous;
+        return "Hardware command failed";
+    }
     return std::string("Active Fan: ") + fanProfileName(profile);
 }
 
 std::string HardwareController::setRefreshRate(HardwareStatus& status, int hz) {
+    const auto previous = status;
     status.refreshHz = (hz == 60) ? 60 : 120;
-    runHwCtl("refresh " + std::to_string(status.refreshHz));
+    if (!runHwCtl("refresh " + std::to_string(status.refreshHz))) {
+        status = previous;
+        return "Hardware command failed";
+    }
     return "AMOLED Refresh: " + std::to_string(status.refreshHz) + "Hz";
 }
 
 std::string HardwareController::adjustBrightness(HardwareStatus& status, int deltaPercent) {
+    const auto previous = status;
     status.brightnessPercent = std::clamp(status.brightnessPercent + deltaPercent, 10, 100);
-    runHwCtl("brightness " + std::to_string(status.brightnessPercent));
+    if (!runHwCtl("brightness " + std::to_string(status.brightnessPercent))) {
+        status = previous;
+        return "Hardware command failed";
+    }
     return "Brightness: " + std::to_string(status.brightnessPercent) + "%";
 }
 
 std::string HardwareController::adjustVolume(HardwareStatus& status, int deltaPercent) {
+    const auto previous = status;
     status.volumePercent = std::clamp(status.volumePercent + deltaPercent, 0, 100);
-    runHwCtl("volume " + std::to_string(status.volumePercent));
+    if (!runHwCtl("volume " + std::to_string(status.volumePercent))) {
+        status = previous;
+        return "Hardware command failed";
+    }
     return "Volume: " + std::to_string(status.volumePercent) + "%";
 }
 
 std::string HardwareController::setAirplaneMode(HardwareStatus& status, bool enable) {
+    const auto previous = status;
     status.net.airplaneMode = enable;
     if (enable) {
         status.net.wifiEnabled = false;
@@ -265,28 +255,45 @@ std::string HardwareController::setAirplaneMode(HardwareStatus& status, bool ena
     } else {
         status.net.wifiEnabled = true;
     }
-    runHwCtl(std::string("net airplane ") + (enable ? "on" : "off"));
+    if (!runHwCtl(std::string("net airplane ") + (enable ? "on" : "off"))) {
+        status = previous;
+        return "Hardware command failed";
+    }
     pollNetwork(status);
+    if (!status.net.known || status.net.airplaneMode != enable)
+        return "Radio state could not be confirmed";
     return enable ? "Airplane Mode ON (All Radios Blocked)" : "Airplane Mode OFF (Radios Restored)";
 }
 
 std::string HardwareController::setWifiEnabled(HardwareStatus& status, bool enable) {
+    const auto previous = status;
     status.net.wifiEnabled = enable;
     if (enable) status.net.airplaneMode = false;
     else {
         status.net.activeSsid.clear();
         status.net.ipAddress = "Wi-Fi Off";
     }
-    runHwCtl(std::string("net wifi ") + (enable ? "on" : "off"));
+    if (!runHwCtl(std::string("net wifi ") + (enable ? "on" : "off"))) {
+        status = previous;
+        return "Hardware command failed";
+    }
     pollNetwork(status);
+    if (!status.net.known || status.net.wifiEnabled != enable)
+        return "Radio state could not be confirmed";
     return enable ? "Wi-Fi Radio ON" : "Wi-Fi Radio OFF";
 }
 
 std::string HardwareController::setBluetoothEnabled(HardwareStatus& status, bool enable) {
+    const auto previous = status;
     status.net.bluetoothEnabled = enable;
     if (enable) status.net.airplaneMode = false;
-    runHwCtl(std::string("net bt ") + (enable ? "on" : "off"));
+    if (!runHwCtl(std::string("net bt ") + (enable ? "on" : "off"))) {
+        status = previous;
+        return "Hardware command failed";
+    }
     pollNetwork(status);
+    if (!status.net.known || status.net.bluetoothEnabled != enable)
+        return "Radio state could not be confirmed";
     return enable ? "Bluetooth ON" : "Bluetooth OFF";
 }
 
@@ -297,16 +304,7 @@ std::string HardwareController::scanWifiNetworks(HardwareStatus& status) {
     status.net.networks.clear();
     std::string out = runHwCtlOutput("net scan");
     if (out.empty()) {
-        // Desktop preview fallback when running outside RP Nova hardware
-        if (!fs::exists("/usr/bin/scarab-hwctl")) {
-            status.net.networks = {
-                {"Scarab_5GHz", 92, "WPA2", false},
-                {"Retroid_WiFi7", 78, "WPA3", false},
-                {"Guest_Open", 54, "", false}
-            };
-            return "Preview Mode: 3 demo Wi-Fi networks listed";
-        }
-        return "No Wi-Fi networks found (check antenna/radio)";
+        return "Wi-Fi scan unavailable or no networks found";
     }
 
     std::istringstream iss(out);
@@ -336,16 +334,15 @@ std::string HardwareController::connectWifi(HardwareStatus& status, const std::s
     if (!password.empty()) args += " " + shellQuote(password);
     bool ok = runHwCtl(args);
     pollNetwork(status);
-    if (ok || !fs::exists("/usr/bin/scarab-hwctl")) {
+    if (ok && status.net.known && status.net.activeSsid == ssid) {
         status.net.activeSsid = ssid;
-        if (!fs::exists("/usr/bin/scarab-hwctl")) status.net.ipAddress = "192.168.1.42";
         return "Connected to " + ssid;
     }
     return "Failed to connect to " + ssid + " (check password)";
 }
 
 std::string HardwareController::disconnectWifi(HardwareStatus& status) {
-    runHwCtl("net disconnect");
+    if (!runHwCtl("net disconnect")) return "Hardware command failed";
     status.net.activeSsid.clear();
     status.net.ipAddress = "Offline";
     pollNetwork(status);
@@ -369,7 +366,7 @@ std::string HardwareController::applyRgb(HardwareStatus& status) {
     oss << "rgb " << modeArg << " " << rgb.brightness << " "
         << rgb.r << " " << rgb.g << " " << rgb.b << " "
         << lr << " " << lg << " " << lb;
-    runHwCtl(oss.str());
+    if (!runHwCtl(oss.str())) return "Hardware command failed";
     return std::string("RP Nova RGB: ") + rgbModeName(rgb.mode) + " (" + std::to_string((rgb.brightness * 100) / 255) + "%)";
 }
 
@@ -386,13 +383,15 @@ std::string HardwareController::applyRgbPreset(HardwareStatus& status, int prese
     status.rgb.lb = p.lb;
     status.rgb.dualTone = p.dual;
     if (status.rgb.mode == RgbMode::Off) status.rgb.mode = RgbMode::Static;
-    applyRgb(status);
-    return std::string("RGB Preset: ") + p.name;
+    return applyRgb(status);
 }
 
 std::string HardwareController::toggleWebDrop(HardwareStatus& status, bool enable) {
-    status.webdropRunning = enable;
     std::string out = runHwCtlOutput(std::string("roms webdrop ") + (enable ? "on" : "off"));
+    if (out != (enable ? "RUNNING\n" : "STOPPED\n") ||
+        runHwCtlOutput("roms webdrop-status") != out)
+        return "WebDrop state could not be confirmed";
+    status.webdropRunning = enable;
     if (enable) {
         std::string ip = (status.net.ipAddress.empty() || status.net.ipAddress == "Offline")
             ? "<RP-NOVA-IP>" : status.net.ipAddress;
@@ -420,32 +419,36 @@ std::string HardwareController::importRomsFromUsb(HardwareStatus& status) {
         status.lastImportSummary = "Preview Mode: Plug USB drive into RP Nova to auto-import ROMs";
         return status.lastImportSummary;
     }
-    status.lastImportSummary = "USB scan finished (0 new files)";
+    status.lastImportSummary = "USB import failed or timed out";
     return status.lastImportSummary;
 }
 
 std::string HardwareController::initRomDirectories() {
-    runHwCtl("roms init-dirs");
+    if (!runHwCtl("roms init-dirs")) return "Unable to initialize ROM directories";
     return "All 24 system & BIOS folders verified under /storage/roms";
 }
 
 std::string HardwareController::setRpNovaScale(HardwareStatus& status, int scale) {
+    const auto previous = status;
     status.rpNovaScale = std::clamp(scale, 1, 4);
-    runHwCtl("emu scale " + std::to_string(status.rpNovaScale));
+    if (!runHwCtl("emu scale " + std::to_string(status.rpNovaScale))) {
+        status = previous;
+        return "Hardware command failed";
+    }
     return "RP Nova 4:3 Internal Resolution: " + std::to_string(status.rpNovaScale) + "x";
 }
 
 std::string HardwareController::applyRpNovaPresets(HardwareStatus& status) {
-    runHwCtl("emu apply-presets");
+    if (!runHwCtl("emu apply-presets")) return "Hardware command failed";
     return "Applied RP Nova " + std::to_string(status.rpNovaScale) + "x Vulkan 4:3 Presets";
 }
 
 bool HardwareController::isEmulatorInstalled(const std::string& emuId) const {
-    if (!fs::exists("/usr/bin/scarab-hwctl")) return true; // Desktop preview
+    if (emuId == "eden-cli") return fs::exists("/usr/bin/eden-cli");
     if (emuId.find("eden") != std::string::npos) {
-        return fs::exists("/usr/bin/eden") || fs::exists("/usr/bin/eden-cli") ||
+        return fs::exists("/usr/bin/start_eden.sh") && (fs::exists("/usr/bin/eden") || fs::exists("/usr/bin/eden-cli") ||
                fs::exists("/storage/applications/eden.AppImage") ||
-               fs::exists("/storage/roms/bios/switch/eden.AppImage");
+               fs::exists("/storage/roms/bios/switch/eden.AppImage"));
     }
     if (emuId.find("armsx2") != std::string::npos) {
         return fs::exists("/usr/share/armsx2-sa/armsx2-sdl") || fs::exists("/usr/share/armsx2-sa/armsx2-qt");
@@ -460,29 +463,17 @@ bool HardwareController::isEmulatorInstalled(const std::string& emuId) const {
     if (emuId.find("ppsspp") != std::string::npos) return fs::exists("/usr/bin/PPSSPPSDL") || fs::exists("/usr/bin/ppsspp-sa");
     if (emuId.find("flycast") != std::string::npos) return fs::exists("/usr/bin/flycast");
     if (emuId.find("melonds") != std::string::npos) return fs::exists("/usr/bin/melonDS");
-    return fs::exists("/usr/bin/retroarch") || fs::exists("/usr/bin/runemu.sh");
+    if (emuId == "portmaster") return fs::exists("/bin/bash");
+    return fs::exists("/usr/bin/retroarch") && fs::exists("/usr/bin/runemu.sh");
 }
 
 std::string HardwareController::checkForUpdates(HardwareStatus& status) {
+    status.update = UpdateState{};
     std::string out = runHwCtlOutput("update check");
     if (out.empty()) {
-        // Desktop preview fallback
-        if (!fs::exists("/usr/bin/scarab-hwctl")) {
-            status.update.status = "OK";
-            status.update.currentVersion = "20261221";
-            status.update.latestTag = "v20261222-rpnova";
-            status.update.releaseTitle = "ScarabOS RP Nova (v20261222-rpnova)";
-            status.update.publishedDate = "2026-12-22";
-            status.update.updateAvailable = true;
-            status.update.assetName = "ScarabOS-SM8550-RPNova.aarch64-20261222.img.gz";
-            status.update.assetMb = 1702;
-            status.update.assetUrl = "https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/releases/latest";
-            return "Update Available: " + status.update.latestTag;
-        }
-        status.update.status = "OFFLINE";
-        return "Unable to reach GitHub Releases (check Wi-Fi)";
+        status.update.status = "UNAVAILABLE";
+        return "Release check unavailable";
     }
-
     std::istringstream iss(out);
     std::string line;
     while (std::getline(iss, line)) {
@@ -502,46 +493,33 @@ std::string HardwareController::checkForUpdates(HardwareStatus& status) {
         else if (k == "ASSET_URL") status.update.assetUrl = v;
     }
 
-    if (status.update.status != "OK") return "Offline - connect to Wi-Fi to check updates";
+    if (status.update.status != "OK") return "Release check: " + status.update.status;
     if (status.update.updateAvailable) return "New ScarabOS Update Available: " + status.update.latestTag;
     return "ScarabOS is Up To Date (" + status.update.latestTag + ")";
 }
 
 std::string HardwareController::downloadOtaUpdate(HardwareStatus& status) {
-    if (status.update.assetUrl.empty()) {
-        return "Run 'Check for Updates' first";
-    }
-    if (!fs::exists("/usr/bin/scarab-hwctl")) {
-        status.update.staged = true;
-        return "Preview Mode: OTA staged in /storage/.update/";
-    }
-    std::string args = "update download " + shellQuote(status.update.assetUrl) + " " +
-                       shellQuote(status.update.assetName.empty() ? "ScarabOS-update.img.gz" : status.update.assetName);
-    std::string out = runHwCtlOutput(args);
-    if (out.find("STAGED=") != std::string::npos) {
-        status.update.staged = true;
-        return "Update staged in /storage/.update/ - Reboot to install!";
-    }
-    return "Update download failed (check Wi-Fi & free storage)";
+    status.update.staged = false;
+    return "Full disk image: manual installation only";
 }
 
 std::string HardwareController::triggerSleep() {
-    runHwCtl("sleep");
+    if (!runHwCtl("sleep")) return "Hardware command failed";
     return "Entering SM8550 Deep Sleep...";
 }
 
 std::string HardwareController::triggerReboot() {
-    runHwCtl("reboot");
+    if (!runHwCtl("reboot")) return "Hardware command failed";
     return "Rebooting ScarabOS...";
 }
 
 std::string HardwareController::triggerShutdown() {
-    runHwCtl("shutdown");
+    if (!runHwCtl("shutdown")) return "Hardware command failed";
     return "Powering off Retroid Pocket Nova...";
 }
 
 std::string HardwareController::switchToEmulationStation() {
-    runHwCtl("frontend es");
+    if (!runHwCtl("frontend es")) return "Hardware command failed";
     return "Switching default frontend to EmulationStation...";
 }
 
@@ -586,3 +564,4 @@ int HardwareController::rgbPresetCount() {
 }
 
 } // namespace scarab
+

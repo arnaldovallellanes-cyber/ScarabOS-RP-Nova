@@ -7,6 +7,8 @@
 #include <fstream>
 #include <functional>
 #include <sstream>
+#include <iostream>
+#include <iomanip>
 
 namespace fs = std::filesystem;
 
@@ -98,7 +100,9 @@ void RomScanner::loadState() {
         std::string key = line.substr(0, eq);
         std::string val = line.substr(eq + 1);
 
-        if (key.rfind("fav:", 0) == 0 && val == "1") {
+        if (key.rfind("fav:", 0) == 0 && val == "0") {
+            state_.unfavorited.insert(key.substr(4));
+        } else if (key.rfind("fav:", 0) == 0 && val == "1") {
             state_.favorites.insert(key.substr(4));
         } else if (key.rfind("plays:", 0) == 0) {
             try { state_.playCounts[key.substr(6)] = std::stoi(val); } catch (...) {}
@@ -110,15 +114,18 @@ void RomScanner::loadState() {
     }
 }
 
-void RomScanner::saveState() const {
+bool RomScanner::saveState() const {
+    const auto tmp = stateFilePath_ + ".tmp";
     try {
         fs::path p(stateFilePath_);
         if (p.has_parent_path()) {
             fs::create_directories(p.parent_path());
         }
-        std::ofstream out(stateFilePath_, std::ios::trunc);
-        if (!out.is_open()) return;
+        std::ofstream out;
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.open(tmp, std::ios::trunc);
         out << "# ScarabOS Persistent Library State\n";
+        for (const auto& id : state_.unfavorited) out << "fav:" << id << "=0\n";
         for (const auto& id : state_.favorites) {
             out << "fav:" << id << "=1\n";
         }
@@ -131,7 +138,14 @@ void RomScanner::saveState() const {
         for (const auto& [id, emu] : state_.gameEmulatorOverride) {
             out << "gameemu:" << id << "=" << emu << "\n";
         }
-    } catch (...) {
+        out.close();
+        fs::rename(tmp, stateFilePath_);
+        return true;
+    } catch (const std::exception& e) {
+        std::cerr << "Library save failed: " << e.what() << '\n';
+        std::error_code ec;
+        fs::remove(tmp, ec);
+        return false;
     }
 }
 
@@ -282,6 +296,7 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
                 }
 
                 if (state_.favorites.count(rom.id)) rom.isFavorite = true;
+                else if (state_.unfavorited.count(rom.id)) rom.isFavorite = false;
                 auto pcIt = state_.playCounts.find(rom.id);
                 if (pcIt != state_.playCounts.end()) rom.playCount += pcIt->second;
                 auto geIt = state_.gameEmulatorOverride.find(rom.id);
@@ -292,6 +307,27 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
             }
         }
 
+        // Hide only tracks actually referenced by a scanned CUE in this system.
+        std::set<fs::path> tracks;
+        for (const auto& entry : entries) {
+            fs::path cue(entry.absolutePath);
+            if (toLower(cue.extension().string()) != ".cue") continue;
+            std::ifstream in(cue);
+            std::string line, token, file;
+            while (std::getline(in, line)) {
+                std::istringstream row(line);
+                if (row >> token >> std::quoted(file) && toLower(token) == "file") {
+                    std::replace(file.begin(), file.end(), '\\', '/');
+                    tracks.insert((cue.parent_path() / file).lexically_normal());
+                }
+            }
+        }
+        auto end = std::remove_if(entries.begin(), entries.end(), [&](const auto& e) {
+            const fs::path path(e.absolutePath);
+            return toLower(path.extension().string()) == ".bin" && tracks.count(path.lexically_normal());
+        });
+        totalFound -= static_cast<int>(entries.end() - end);
+        entries.erase(end, entries.end());
         outBySystem[sys.tag] = std::move(entries);
     }
 
@@ -304,6 +340,7 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
         for (auto& d : demos) {
             if (hasPhysical.count(d.systemTag) == 0) {
                 if (state_.favorites.count(d.id)) d.isFavorite = true;
+                else if (state_.unfavorited.count(d.id)) d.isFavorite = false;
                 auto pcIt = state_.playCounts.find(d.id);
                 if (pcIt != state_.playCounts.end()) d.playCount += pcIt->second;
                 outBySystem[d.systemTag].push_back(d);
@@ -314,18 +351,24 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
     return totalFound;
 }
 
-void RomScanner::toggleFavorite(const std::string& romId) {
-    if (state_.favorites.count(romId)) {
-        state_.favorites.erase(romId);
-    } else {
-        state_.favorites.insert(romId);
-    }
-    saveState();
+bool RomScanner::setFavorite(const std::string& romId, bool value) {
+    const bool wasOn = state_.favorites.erase(romId);
+    const bool wasOff = state_.unfavorited.erase(romId);
+    (value ? state_.favorites : state_.unfavorited).insert(romId);
+    if (saveState()) return true;
+    state_.favorites.erase(romId);
+    state_.unfavorited.erase(romId);
+    if (wasOn) state_.favorites.insert(romId);
+    if (wasOff) state_.unfavorited.insert(romId);
+    return false;
 }
 
-void RomScanner::incrementPlayCount(const std::string& romId) {
-    state_.playCounts[romId]++;
-    saveState();
+bool RomScanner::incrementPlayCount(const std::string& romId) {
+    auto& count = state_.playCounts[romId];
+    ++count;
+    if (saveState()) return true;
+    --count;
+    return false;
 }
 
 void RomScanner::setSystemEmulatorOverride(const std::string& systemTag, const std::string& emuId) {
@@ -339,3 +382,4 @@ void RomScanner::setGameEmulatorOverride(const std::string& romId, const std::st
 }
 
 } // namespace scarab
+

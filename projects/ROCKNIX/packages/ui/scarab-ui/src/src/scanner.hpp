@@ -9,7 +9,7 @@
 namespace scarab {
 
 struct PersistedState {
-    std::set<std::string> favorites;
+    std::set<std::string> favorites, unfavorited;
     std::map<std::string, int> playCounts;
     std::map<std::string, std::string> systemEmulatorOverride;
     std::map<std::string, std::string> gameEmulatorOverride;
@@ -20,7 +20,7 @@ public:
     explicit RomScanner(std::string romsRoot, std::string stateFilePath);
 
     void loadState();
-    void saveState() const;
+    bool saveState() const;
 
     // Scans romsRoot/<system.romFolder> + parses gamelist.xml for each system.
     // Returns total physical ROMs discovered.
@@ -28,8 +28,8 @@ public:
                 std::map<std::string, std::vector<RomEntry>>& outBySystem,
                 bool includeDemoWhenEmpty = true);
 
-    void toggleFavorite(const std::string& romId);
-    void incrementPlayCount(const std::string& romId);
+    bool setFavorite(const std::string& romId, bool value);
+    bool incrementPlayCount(const std::string& romId);
     void setSystemEmulatorOverride(const std::string& systemTag, const std::string& emuId);
     void setGameEmulatorOverride(const std::string& romId, const std::string& emuId);
 
@@ -47,3 +47,4 @@ private:
 };
 
 } // namespace scarab
+

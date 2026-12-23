@@ -365,7 +365,7 @@ roms_cmd() {
   case "${action}" in
     init-dirs)
       for dir in switch wiiu ps3 ps2 gamecube wii xbox 3ds psvita psp dreamcast saturn n64 nds psx snes gba genesis nes gbc pcengine arcade neogeo ports bios bios/switch; do
-        mkdir -p "/storage/roms/${dir}" 2>/dev/null || true
+        mkdir -p "/storage/roms/${dir}" 2>/dev/null || return 1
       done
       echo "ROM directories initialized"
       ;;
@@ -526,7 +526,7 @@ update_cmd() {
   if [ -z "${cur_ver}" ] && [ -f /etc/os-release ]; then
     cur_ver=$(grep -E '^OS_VERSION=' /etc/os-release | cut -d'"' -f2 | head -n1 || true)
   fi
-  [ -z "${cur_ver}" ] && cur_ver="20261221"
+
 
   case "${action}" in
     check)
@@ -538,62 +538,43 @@ update_cmd() {
         return
       fi
       SCARAB_JSON="${json}" python3 - "${cur_ver}" <<'PYEOF'
-import json, os, sys
+import datetime, json, os, re, sys
+
+def version(value):
+    match = re.fullmatch(r"v([0-9]{8})-rpnova|([0-9]{8})", value)
+    if not match:
+        raise ValueError("unknown build")
+    return datetime.datetime.strptime(match[1] or match[2], "%Y%m%d").date()
+
 cur = sys.argv[1].strip()
 try:
-    d = json.loads(os.environ.get("SCARAB_JSON", ""))
-except Exception:
-    print("STATUS=ERROR")
-    sys.exit(0)
-tag = d.get("tag_name", "").strip()
-name = d.get("name", tag).strip()
-pub = d.get("published_at", "")[:10]
-img_url, img_name, img_mb = "", "", 0
-img_assets = [a for a in d.get("assets", []) if a.get("name", "").endswith(".img.gz")]
-chosen = None
-for a in img_assets:
-    if tag and tag in a.get("name", ""):
-        chosen = a
-        break
-if not chosen and img_assets:
-    # Fallback: sort by updated_at/name descending so newest version wins
-    chosen = sorted(img_assets, key=lambda x: (x.get("updated_at", ""), x.get("name", "")), reverse=True)[0]
-if chosen:
-    img_url = chosen.get("browser_download_url", "")
-    img_name = chosen.get("name", "")
-    img_mb = int(chosen.get("size", 0) / (1024 * 1024))
-# Compare exact tag if cur starts with 'v', else check if cur matches the date portion of tag
-if cur.startswith("v"):
-    avail = "1" if (tag and tag != cur) else "0"
-else:
-    avail = "1" if (tag and (tag != f"v{cur}-rpnova")) else "0"
-print("STATUS=OK")
-print(f"CURRENT={cur}")
-print(f"LATEST={tag}")
-print(f"TITLE={name}")
-print(f"DATE={pub}")
-print(f"AVAILABLE={avail}")
-print(f"ASSET_NAME={img_name}")
-print(f"ASSET_MB={img_mb}")
-print(f"ASSET_URL={img_url}")
+    data = json.loads(os.environ["SCARAB_JSON"])
+    tag = data["tag_name"]
+    if not re.fullmatch(r"v[0-9]{8}-rpnova", tag) or data.get("draft") or data.get("prerelease"):
+        raise ValueError("unsupported release")
+    newer = version(tag) > version(cur)
+    names = {"ScarabOS-SM8550-RPNova.aarch64-" + stamp + ".img.gz"
+             for stamp in (tag, tag[1:9])}
+    assets = {a["name"]: a for a in data["assets"] if a.get("size", 0) > 0}
+    images = sorted(n for n in names if n in assets and n + ".sha256" in assets)
+    if newer and len(images) != 1:
+        print("STATUS=NO_COMPATIBLE_IMAGE")
+        sys.exit(0)
+    print("STATUS=OK")
+    print("CURRENT=" + cur)
+    print("LATEST=" + tag)
+    print("AVAILABLE=" + str(int(newer)))
+    if newer:
+        print("ASSET_NAME=" + images[0])
+        print("ASSET_MB=" + str(int(assets[images[0]]["size"] / 1048576)))
+except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+    print("STATUS=INVALID_RELEASE")
 PYEOF
       ;;
     download)
-      local url="${2:-}"
-      local fname="${3:-ScarabOS-update.img.gz}"
-      if [ -z "${url}" ]; then
-        echo "NO_URL"
-        exit 1
-      fi
-      mkdir -p /storage/.update
-      if curl -fL --max-time 900 "${url}" -o "/storage/.update/${fname}"; then
-        sync
-        echo "STAGED=/storage/.update/${fname}"
-      else
-        rm -f "/storage/.update/${fname}"
-        echo "DOWNLOAD_FAILED"
-        exit 1
-      fi
+      # The published GPT disk image is for external flashing only.
+      echo "DISABLED_FULL_DISK_IMAGE"
+      return 1
       ;;
   esac
 }

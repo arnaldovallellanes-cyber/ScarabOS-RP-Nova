@@ -77,7 +77,7 @@ ScarabRenderer::ScarabRenderer(SDL_Renderer* renderer, int width, int height)
 
 ScarabRenderer::~ScarabRenderer() {
     for (auto& [_, tex] : imageCache_) {
-        if (tex) SDL_DestroyTexture(tex);
+        if (tex.texture) SDL_DestroyTexture(tex.texture);
     }
 }
 
@@ -300,9 +300,28 @@ void ScarabRenderer::drawScarabLogo(int x, int y, int size) {
 SDL_Texture* ScarabRenderer::loadImageCached(const std::string& path) {
     if (path.empty()) return nullptr;
     auto it = imageCache_.find(path);
-    if (it != imageCache_.end()) return it->second;
+    if (it != imageCache_.end()) {
+        it->second.used = ++imageTick_;
+        return it->second.texture;
+    }
 
     int iw = 0, ih = 0, ch = 0;
+    constexpr uint64_t budget = 128ull * 1024 * 1024;
+    if (!stbi_info(path.c_str(), &iw, &ih, &ch) || iw <= 0 || ih <= 0 ||
+        uint64_t(iw) * ih > 16ull * 1024 * 1024) return nullptr;
+    const auto bytes = uint64_t(iw) * ih * 4;
+    while (imageBytes_ + bytes > budget || imageCache_.size() >= 512) {
+        auto oldest = imageCache_.end();
+        for (auto candidate = imageCache_.begin(); candidate != imageCache_.end(); ++candidate) {
+            if (candidate->second.texture == logoTex_) continue;
+            if (oldest == imageCache_.end() || candidate->second.used < oldest->second.used)
+                oldest = candidate;
+        }
+        if (oldest == imageCache_.end()) return nullptr;
+        imageBytes_ -= oldest->second.bytes;
+        SDL_DestroyTexture(oldest->second.texture);
+        imageCache_.erase(oldest);
+    }
     unsigned char* pixels = stbi_load(path.c_str(), &iw, &ih, &ch, 4);
     SDL_Texture* tex = nullptr;
     if (pixels) {
@@ -315,7 +334,10 @@ SDL_Texture* ScarabRenderer::loadImageCached(const std::string& path) {
         }
         stbi_image_free(pixels);
     }
-    imageCache_[path] = tex;
+    if (tex) {
+        imageCache_[path] = {tex, bytes, ++imageTick_};
+        imageBytes_ += bytes;
+    }
     return tex;
 }
 
@@ -374,15 +396,17 @@ void ScarabRenderer::drawTopHud(const UIState& ui, const HardwareStatus& hw, Col
     std::strftime(timeStr, sizeof(timeStr), "%H:%M", &tmBuf);
     drawPill(timeStr, {20, 20, 26}, kWhite, kBorderDim);
 
-    std::string batLabel = std::to_string(hw.batteryPercent) + "%" + (hw.batteryCharging ? "+" : "");
+    std::string batLabel = hw.batteryPercent < 0 ? "--" : std::to_string(hw.batteryPercent) + "%" + (hw.batteryCharging ? "+" : "");
     ColorRGB batCol = hw.batteryPercent > 25 ? kGreenOk : kAlertRed;
     drawPill("BAT " + batLabel, {18, 32, 26}, batCol, batCol);
 
-    drawPill(std::to_string(hw.refreshHz) + "Hz | " + std::to_string(hw.tempCelsius) + "C",
+    drawPill(std::to_string(hw.refreshHz) + "Hz | " + (hw.tempCelsius < 0 ? "--" : std::to_string(hw.tempCelsius) + "C"),
              {24, 18, 36}, accent, accent);
 
     // Network / Airplane Mode live pill
-    if (hw.net.airplaneMode) {
+    if (!hw.net.known) {
+        drawPill("NET --", {22, 22, 30}, kTextDim, kBorderDim);
+    } else if (hw.net.airplaneMode) {
         drawPill("AIRPLANE", {48, 28, 12}, kGoldStar, kGoldStar);
     } else if (!hw.net.activeSsid.empty()) {
         std::string s = hw.net.activeSsid;
@@ -664,12 +688,12 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
     std::string romSummary = hw.webdropRunning ? "WEBDROP LIVE :8080 >" : "USB / WEBDROP / SMB >";
     std::string updSummary = hw.update.updateAvailable
         ? ("NEW: " + hw.update.latestTag + " !")
-        : (hw.update.staged ? "STAGED - REBOOT >" : "CHECK GITHUB OTA >");
+        : (hw.update.staged ? "STAGED - REBOOT >" : "CHECK GITHUB >");
 
     std::vector<std::pair<std::string, std::string>> items = {
         {"Import ROMs & BIOS (USB / WebDrop)", romSummary},
         {"Emulator & Core Manager (24 Systems)", std::to_string(hw.rpNovaScale) + "x VULKAN 4:3 >"},
-        {"ScarabOS OTA Updates", updSummary},
+        {"ScarabOS Releases", updSummary},
         {"Network, Wi-Fi & Airplane Mode", netSummary},
         {"RGB Joystick Lights Studio", rgbSummary},
         {"Controller Validator & Rumble Test", "TEST STICKS / BUTTONS >"},
@@ -682,7 +706,7 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
         {"Rescan /storage/roms", "REFRESH LIBRARY"},
         {"Switch to EmulationStation", "FALLBACK UI"},
         {"Sleep (SM8550 Deep Suspend)", "SUSPEND NOW"},
-        {"Reboot / Power Off", "LEFT=REBOOT | RIGHT=OFF"}
+        {"Reboot / Power Off", "LEFT/RIGHT THEN A"}
     };
 
     const int maxVis = 13;
@@ -1182,7 +1206,7 @@ void ScarabRenderer::drawUpdaterModal(const UIState& ui, const HardwareStatus& h
     fillRect(mx, my, mw, 6, borderCol, 255);
 
     drawScarabLogo(mx + 26, my + 18, 56);
-    drawText(fontTitle_.get(), "SCARAB OS // OTA UPDATE DETECTOR", mx + 96, my + 20, kWhite, 255);
+    drawText(fontTitle_.get(), "SCARAB OS // RELEASE CHECK", mx + 96, my + 20, kWhite, 255);
     drawText(fontSmall_.get(), "GitHub Releases Channel: arnaldovallellanes-cyber/ScarabOS-RP-Nova",
              mx + 96, my + 54, borderCol, 230);
 
@@ -1204,16 +1228,14 @@ void ScarabRenderer::drawUpdaterModal(const UIState& ui, const HardwareStatus& h
         drawTextClipped(fontSmall_.get(), v, cx + 240, y, cw - 260, vc, 245);
     };
     drawRow(cy + 66,  "INSTALLED VERSION", hw.osVersion + " (" + hw.update.currentVersion + ")");
-    drawRow(cy + 94,  "LATEST RELEASE",    hw.update.latestTag.empty() ? "Not checked yet" : (hw.update.latestTag + "  (" + hw.update.publishedDate + ")"),
+    drawRow(cy + 94,  "LATEST RELEASE",    hw.update.latestTag.empty() ? "Not checked yet" : (hw.update.latestTag),
             hw.update.updateAvailable ? kGoldStar : kGreenOk);
-    drawRow(cy + 122, "PACKAGE ASSET",     hw.update.assetName.empty() ? "ScarabOS-SM8550-RPNova.aarch64-*.img.gz"
+    drawRow(cy + 122, "PACKAGE ASSET",     hw.update.assetName.empty() ? "None"
                                            : (hw.update.assetName + " (" + std::to_string(hw.update.assetMb) + " MB)"), kCyberCyan);
-    drawRow(cy + 150, "OPENABL INCLUDED",  "YES - Verified in image + ScarabOS-OpenABL-SM8550.zip", kGreenOk);
+    drawRow(cy + 150, "INSTALLATION", "Full disk image - manual flash only", kTextDim);
 
     std::vector<std::pair<std::string, std::string>> items = {
         {"Check GitHub Releases for Updates Now", hw.update.status},
-        {"Download & Stage OTA Update (/storage/.update)", hw.update.updateAvailable ? (std::to_string(hw.update.assetMb) + " MB READY") : "CHECK FIRST"},
-        {"Reboot Now to Apply Staged Update", hw.update.staged ? "READY TO INSTALL" : "REBOOT DEVICE"},
         {"Open Network / Wi-Fi Settings", hw.net.activeSsid.empty() ? "OFFLINE" : ("WIFI: " + hw.net.activeSsid)}
     };
 

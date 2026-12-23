@@ -112,6 +112,7 @@ struct WifiNetwork {
 };
 
 struct NetworkState {
+    bool known = false;
     bool airplaneMode = false;
     bool wifiEnabled = true;
     bool bluetoothEnabled = true;
@@ -155,7 +156,7 @@ struct ControllerLiveState {
 
 struct UpdateState {
     std::string status = "NOT CHECKED";
-    std::string currentVersion = "20261221";
+    std::string currentVersion = "Unknown";
     std::string latestTag;
     std::string releaseTitle;
     std::string publishedDate;
@@ -170,9 +171,9 @@ struct HardwareStatus {
     std::string deviceModel = "Retroid Pocket Nova";
     std::string socName = "QCS8550 | Adreno 740";
     std::string osVersion = "ScarabOS 2026.12";
-    int batteryPercent = 88;
+    int batteryPercent = -1;
     bool batteryCharging = false;
-    int tempCelsius = 39;
+    int tempCelsius = -1;
     int refreshHz = 120;
     int brightnessPercent = 85;
     int volumePercent = 75;
@@ -194,3 +195,4 @@ struct LaunchResult {
 };
 
 } // namespace scarab
+
