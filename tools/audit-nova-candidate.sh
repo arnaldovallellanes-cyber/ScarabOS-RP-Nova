@@ -38,7 +38,71 @@ for n in oemsplash-960.png oemsplash.png; do cmp "fake/$n" root/usr/share/scarab
 grep -Fx 'unchanged' fake/openabl/marker
 cmp fake/loader/entries/rocknix.conf <(printf 'title      ScarabOS (RP Nova)\nlinux /KERNEL\noptions boot=LABEL=ROCKNIX quiet\n')
 echo "Boot artwork hook passed in isolated fixture"
-strings target/KERNEL | grep -E 'oemsplash|rocknix-splash|grep ROCKNIX|Unsupported operating system update' || true
+# Execute the packaged release parser with an offline fixture. No networking,
+# installation, writing to the device or pretending this is a published tag.
+python3 - "$archive" <<'PY'
+import json, os, subprocess, sys
+from pathlib import Path
+from datetime import datetime, timedelta
+
+archive = Path(sys.argv[1])
+tag = Path("root/etc/scarab-release").read_text().split('"')[1]
+stamp = tag[1:9]
+older = (datetime.strptime(stamp, "%Y%m%d") - timedelta(days=1)).strftime("%Y%m%d")
+image = archive.stem.replace("-ROCKNIX-", "-") + ".img.gz"
+assets = [{"name": f, "size": 1} for f in (image, image+".sha256", archive.name, archive.name+".sha256")]
+parser = Path("root/usr/bin/scarab-hwctl").read_text().split("<<'PYEOF'\n")[-1].split("\nPYEOF")[0]
+for current, files, expected in [(older, assets, "AVAILABLE=1"), (tag, assets, "AVAILABLE=0"),
+                                 (older, assets[2:], "STATUS=NO_COMPATIBLE_IMAGE")]:
+    reply = json.dumps({"tag_name": tag, "assets": files})
+    lines = subprocess.check_output([sys.executable, "-", current], input=parser,
+                                    env=dict(os.environ, SCARAB_JSON=reply), text=True).splitlines()
+    if expected not in lines:
+        raise SystemExit(lines)
+    print("Offline release check", current, expected)
+PY
+# Read embedded initramfs strings without executing kernel code or extracting paths.
+python3 - <<'PY'
+import lzma, re, subprocess, zlib
+from pathlib import Path
+
+kernel = Path("target/KERNEL").read_bytes()
+limit = 64 * 1024**2
+def streams():
+    yield kernel
+    for sig in (b"\x1f\x8b\x08", b"\xfd7zXZ\x00", b"\x28\xb5\x2f\xfd", b"\x02\x21\x4c\x18"):
+        for m in re.finditer(re.escape(sig), kernel):
+            data = memoryview(kernel)[m.start():]
+            try:
+                if sig[0] == 31:
+                    yield zlib.decompressobj(31).decompress(data, limit)
+                elif sig[0] == 253:
+                    yield lzma.LZMADecompressor(memlimit=limit).decompress(data, limit)
+                else:
+                    exe = "zstd" if sig[0] == 40 else "lz4"
+                    with Path("target/KERNEL").open("rb") as src:
+                        src.seek(m.start())
+                        with subprocess.Popen([exe, "-dc"], stdin=src, stdout=subprocess.PIPE,
+                                              stderr=subprocess.DEVNULL) as proc:
+                            result = proc.stdout.read(limit)
+                            proc.kill()
+                            yield result
+            except (OSError, zlib.error, lzma.LZMAError):
+                continue
+
+for blob in streams():
+    if b"070701" not in blob or b"UPDATE_TAR=" not in blob:
+        continue
+    print("Found embedded updater")
+    for line in re.findall(rb"[\x20-\x7e]{5,240}", blob):
+        if any(token in line for token in [b"oemsplash", b"rocknix-splash", b"grep ROCKNIX",
+                                           b"UPDATE_KERNEL=", b"UPDATE_SYSTEM=", b"*/target",
+                                           b"splash.png", b"/flash/splash", b"updateabl"]):
+            print("boot:", line.decode())
+    break
+else:
+    print("No readable embedded updater found. Check on hardware.")
+PY
 # Use the actual ARM64 dynamic linker in SYSTEM. Never mount a block device.
 loader=$(find "$tmp/root" -type f -name 'ld-linux-aarch64.so.1' | head -1)
 test -n "$loader"

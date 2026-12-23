@@ -42,7 +42,7 @@ class ArchiveTests(unittest.TestCase):
             api["verify_package"](self.archive, self.make())
 
     def test_valid(self):
-        version, sizes = api["verify_package"](self.archive, self.make())
+        version, sizes, kernel_sha = api["verify_package"](self.archive, self.make())
         self.assertEqual(str(version), "2026-12-23")
         self.assertEqual(sizes["SYSTEM"], 50004)
 
@@ -57,24 +57,36 @@ class ArchiveTests(unittest.TestCase):
             api["verify_package"](self.archive, self.make(extra=True))
 
     def test_device(self):
-        version, sizes = api["verify_package"](self.archive, self.make())
+        version, sizes, kernel_sha = api["verify_package"](self.archive, self.make())
         r = self.root
         (r/"loader/entries").mkdir(parents=True)
-        (r/"loader/entries/rocknix.conf").write_text("linux /KERNEL\n")
+        (r/"loader/entries/rocknix.conf").write_text("linux /KERNEL\noptions boot=LABEL=ROCKNIX quiet\n")
         (r/"os-release").write_text("ID=scarabos\nHW_DEVICE=SM8550\nHW_ARCH=aarch64\n")
         (r/"scarab-release").write_text("SCARAB_TAG=v20261222-rpnova\n")
         for name in ("KERNEL","SYSTEM"):
             (r/name).write_bytes(b"old")
-        (r/"model").write_text("Retroid Pocket Nova")
+        (r/"dtbs").mkdir()
+        (r/"dtbs/qcs8550-retroidpocket-rpnova.dtb").touch()
+        (r/"KERNEL").write_bytes(b"kernel")
+        (r/"model").write_text("Retroid Pocket Nova\x00")
         def check():
-            api["check_device"](version, sizes, r, r, r, r/"model")
+            api["check_device"](version, sizes, kernel_sha, r, r, r, r/"model")
         with patch.object(Path, "is_mount", return_value=True), patch("shutil.disk_usage") as usage:
             usage.return_value = SimpleNamespace(free=1)
             with self.assertRaises(ValueError):
                 check()
             usage.return_value = SimpleNamespace(free=1<<30)
             check()
+            (r/"KERNEL").write_bytes(b"newest")
+            with self.assertRaisesRegex(ValueError, "Different kernel"):
+                check()
+            (r/"KERNEL").write_bytes(b"kernel")
             (r/".update").mkdir()
+            for flag in (".nocheck", ".nocompat"):
+                (r/".update"/flag).touch()
+                with self.assertRaisesRegex(ValueError, "pending"):
+                    check()
+                (r/".update"/flag).unlink()
             (r/".update/old.tar").touch()
             with self.assertRaises(ValueError):
                 check()

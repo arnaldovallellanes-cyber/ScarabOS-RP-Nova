@@ -56,17 +56,22 @@ def verify_package(path, sha):
                     require(first.startswith(b"hsqs"), "Expected SquashFS SYSTEM")
                 # Legacy initramfs requires MD5 in addition to the trusted archive SHA-256.
                 digest = hashlib.md5(first, usedforsecurity=False)
+                if name == "KERNEL":
+                    kernel_hash = hashlib.sha256(first)
                 for block in iter(lambda: stream.read(MIB), b""):
                     digest.update(block)
+                    if name == "KERNEL":
+                        kernel_hash.update(block)
                 expected = digest.hexdigest() + "  target/" + name
                 actual = tar.extractfile(root + name + ".md5").read().decode("ascii").strip()
                 require(expected == actual, "Bad internal checksum for " + name)
-    return version, sizes
+    return version, sizes, kernel_hash.hexdigest()
 
 
-def check_device(version, sizes, storage=Path("/storage"), flash=Path("/flash"),
+def check_device(version, sizes, kernel_sha, storage=Path("/storage"), flash=Path("/flash"),
                  etc=Path("/etc"), model=Path("/proc/device-tree/model")):
-    require("retroid pocket nova" in model.read_text().lower(), "Not a Retroid Pocket Nova")
+    name = model.read_text().rstrip("\x00\r\n").lower()
+    require(name == "retroid pocket nova", "Not a Retroid Pocket Nova")
     fields = {}
     for name in ("os-release", "scarab-release"):
         for line in (etc / name).read_text().splitlines():
@@ -78,18 +83,25 @@ def check_device(version, sizes, storage=Path("/storage"), flash=Path("/flash"),
     require(storage.is_mount() and flash.is_mount(), "Missing flash or storage mount")
     pending = storage / ".update"
     if pending.exists():
-        require(not any(p.name in (".tmp", "SYSTEM", "KERNEL") or
+        require(not any(p.name in (".tmp", ".nocheck", ".nocompat", "SYSTEM", "KERNEL") or
                         p.name.endswith((".tar", ".img", ".img.gz")) for p in pending.iterdir()),
                 "An update or recovery is already pending")
     require(shutil.disk_usage(storage).free >= sum(sizes.values()) + 128*MIB,
             "Insufficient extraction space on storage")
     boot = (flash / "loader/entries/rocknix.conf").read_text()
     match = re.search(r"(?im)^\s*linux\s+(\S+)", boot)
-    kernel = (match[1].replace("\\", "/").lstrip("/") if match else "KERNEL")
-    require(".." not in kernel and kernel, "Unexpected kernel name")
+    require(match and match[1].replace("\\", "/") in ("/KERNEL", "KERNEL")
+            and "boot=LABEL=ROCKNIX" in boot.split(), "Unexpected boot configuration")
+    require((flash / "dtbs/qcs8550-retroidpocket-rpnova.dtb").is_file(),
+            "Missing Nova device tree")
+    with (flash / "KERNEL").open("rb") as installed:
+        actual = hashlib.sha256()
+        for block in iter(lambda: installed.read(MIB), b""):
+            actual.update(block)
+    require(actual.hexdigest() == kernel_sha, "Different kernel base. Stop before staging.")
     free = shutil.disk_usage(flash).free
-    for name, dest in (("KERNEL", kernel), ("SYSTEM", "SYSTEM")):
-        file = flash / dest
+    for name in ("KERNEL", "SYSTEM"):
+        file = flash / name
         require(file.is_file(), "Missing current " + name)
         free += file.stat().st_size - sizes[name]
         require(free >= 16*MIB, "Insufficient space on flash for " + name)
@@ -102,10 +114,10 @@ if __name__ == "__main__":
     parser.add_argument("--archive-only", action="store_true")
     args = parser.parse_args()
     try:
-        version, sizes = verify_package(args.archive, args.sha256)
-        print("Archive verified", version, sizes)
+        version, sizes, kernel_sha = verify_package(args.archive, args.sha256)
+        print("Archive verified", version, sizes, "Kernel SHA256", kernel_sha)
         if not args.archive_only:
-            check_device(version, sizes)
+            check_device(version, sizes, kernel_sha)
             print("Device and space checks passed. Nothing staged.")
     except (ValueError, OSError, KeyError, tarfile.TarError) as error:
         raise SystemExit("STOP: " + str(error))
