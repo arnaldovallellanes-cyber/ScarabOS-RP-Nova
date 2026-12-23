@@ -150,7 +150,11 @@ fi
 fi
 # Keep the exact original compatibility identity used by check_is_compatible.
 base_arch=$(awk -F= '$1=="DISTRO_ARCH"{print $2}' "${SQFS_ROOT}/etc/os-release" | tr -d '"')
-[[ "$base_arch" == *SM8550* && "$base_arch" == *aarch64* ]] || {
+if [[ -z "$base_arch" ]]; then
+  # Some ROCKNIX builds only expose HW_DEVICE and HW_ARCH.
+  base_arch=$(awk -F= '$1=="HW_DEVICE"{d=$2} $1=="HW_ARCH"{a=$2} END{print d "." a}' "$SQFS_ROOT/etc/os-release" | tr -d '"')
+fi
+[[ "$base_arch" == SM8550.aarch64 ]] || {
   echo "Unrecognized base DISTRO_ARCH: $base_arch" >&2
   cat "${SQFS_ROOT}/etc/os-release"
   exit 1

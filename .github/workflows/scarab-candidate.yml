@@ -15,8 +15,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      WORK_DIR: ${{ runner.temp }}/scarab
-      OUT_DIR: ${{ github.workspace }}/dist
       SCARAB_CANDIDATE: '1'
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +23,9 @@ jobs:
       - name: Fetch and verify ROCKNIX SM8550 base
         run: |
           set -euo pipefail
+          WORK_DIR="$RUNNER_TEMP/scarab"
+          echo "WORK_DIR=$WORK_DIR" >> "$GITHUB_ENV"
+          echo "OUT_DIR=$GITHUB_WORKSPACE/dist" >> "$GITHUB_ENV"
           mkdir -p "$WORK_DIR/base"
           cd "$WORK_DIR/base"
           base=ROCKNIX-SM8550.aarch64-20261202.img.gz
