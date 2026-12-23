@@ -10,8 +10,40 @@ on:
 permissions:
   contents: read
 jobs:
-  image:
+  inputs:
     if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/scarab-stability-2.0.1')
+    runs-on: ubuntu-24.04
+    outputs:
+      previous: ${{ steps.reuse.outputs.previous }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # The candidate uses a prebuilt kernel. Audit-only edits and the
+          # unpacked init source cannot change the prior binary inputs.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && -z "$BEFORE" ]]; then BEFORE=$(git rev-parse HEAD^); fi
+          [[ -n "$BEFORE" && "$(git rev-parse HEAD^)" == "$BEFORE" ]] || exit 0
+          if git diff --name-only "$BEFORE" HEAD | grep -Ev '^(tools/(audit-nova-candidate.sh|verify-nova-update.py|test-nova-update.py)|packages/sysutils/busybox/scripts/init|\.github/workflows/scarab-candidate.yml)$'; then
+            exit 0
+          fi
+          prev=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$BEFORE&status=success" --jq '.workflow_runs[] | select(.name=="Scarab RP Nova candidate") | .id' || true)
+          if [[ "$prev" =~ ^[0-9]+$ ]] && gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prev/artifacts" --jq '.artifacts[] | select(.expired==false) | .name' | grep -qx ScarabOS-Nova-update-test; then
+            echo "previous=$prev" >> "$GITHUB_OUTPUT"
+          fi
+  image:
+    needs: inputs
+    if: needs.inputs.outputs.previous == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -46,6 +78,7 @@ jobs:
           set -euo pipefail
           cd "$OUT_DIR"
           sha256sum -c *.img.gz.sha256 *.tar.sha256
+          cat *.sha256
           pigz -t *.img.gz
           cmp <(pigz -dc *.img.gz) "$WORK_DIR"/extract/ScarabOS-*.img
           sgdisk -v "$WORK_DIR"/extract/ScarabOS-*.img
@@ -73,3 +106,29 @@ jobs:
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
+  audit:
+    needs: [inputs, image]
+    if: always() && !cancelled() && needs.inputs.result == 'success' && (needs.image.result == 'success' || needs.inputs.outputs.previous != '')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check preflight rejection cases
+        run: python3 tools/test-nova-update.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          name: ScarabOS-Nova-update-test
+          path: candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.inputs.outputs.previous || github.run_id }}
+      - name: Inspect actual packaged runtime
+        run: |
+          cat candidate/commit.txt candidate/*.sha256
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user squashfs-tools
+          bash tools/audit-nova-candidate.sh candidate/*.tar
