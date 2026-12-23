@@ -1,0 +1,73 @@
+name: Publish verified Nova 20261223
+on:
+  push:
+    branches: [release/nova-20261223-ota]
+permissions:
+  actions: read
+  contents: write
+concurrency: scarab-release-nova
+jobs:
+  publish:
+    if: github.repository == 'arnaldovallellanes-cyber/ScarabOS-RP-Nova'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      tag: v20261223-rpnova
+      build: 5035f11f1fe46f02a2883b32cd2b8932706586fe
+      name: ScarabOS-ROCKNIX-SM8550-RPNova.aarch64-20261223
+    steps:
+      - name: Check release channel and source
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases" > releases.json
+          jq -e --arg t "$tag" 'all(.[]; .tag_name != $t and (.draft or .prerelease or (.tag_name < $t)))' releases.json || { jq '.[].tag_name' releases.json; exit 1; }
+          for id in 51253529587 51327443939; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq .conclusion | grep -x success
+          done
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mtools
+      - name: Verify exact archives and boot partition
+        run: |
+          set -euo pipefail
+          mkdir dist target
+          gh run download 51253529587 -R "$GITHUB_REPOSITORY" -n ScarabOS-Nova-microSD -D image
+          gh run download 51253529587 -R "$GITHUB_REPOSITORY" -n ScarabOS-Nova-update-test -D update
+          grep -Fx "$build" image/commit.txt update/commit.txt
+          mv image/ScarabOS-*.img.gz "dist/$name.img.gz"
+          mv "update/$name.tar" dist/
+          cd dist
+          echo "fd97dbc027373d1ffff775c34504df0c3f952ad0e472f8f956250707904fffc2  $name.img.gz" > "$name.img.gz.sha256"
+          echo "2d2998bcbb7dfb2eb2f30a4d67a24e563909ee61791ac5e5892c6d74529438dd  $name.tar" > "$name.tar.sha256"
+          sha256sum -c *.sha256
+          cd ..
+          gzip -dc "dist/$name.img.gz" > disk.img
+          for f in KERNEL SYSTEM; do
+            mcopy -i disk.img@@16777216 "::$f" "target/$f"
+            mcopy -i disk.img@@16777216 "::$f.md5" "target/$f.md5"
+            cat "target/$f.md5"
+            md5sum -c "target/$f.md5"
+            tar -xOf "dist/$name.tar" "$name/target/$f" | cmp - "target/$f"
+          done
+      - name: Upload in draft and verify GitHub digests before publishing
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          cat > notes.md <<'EOF'
+          ScarabOS Neon Flow for Retroid Pocket Nova (SM8550), microSD only. Hardware testing is pending. Back up your card before testing. Use only with the matching ROCKNIX 20261202 kernel base. Never flash internal storage or ABL for this update.
+
+          The older ScarabOS menu looks for the compressed disk image. Keep ROCKNIX in its filename for the stock boot updater. The separate tar archive is for manual verification. Never stage both. The new frontend checks releases only. The early kernel splash may still show ROCKNIX.
+
+          [Read-only Nova verifier](https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/blob/23902e1f173f7d8e94a4da84587dadf72d50cbc3/tools/verify-nova-update.py) · [Build](https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/actions/runs/51253529587)
+          EOF
+          gh release create "$tag" -R "$repo" --draft --target "$build" --title "ScarabOS Neon Flow · RP Nova · 2026-12-23" --notes-file notes.md dist/*
+          gh release view "$tag" -R "$repo" --json assets,isDraft > draft.json
+          jq -e '.isDraft and (.assets|length==4)' draft.json
+          for file in dist/*; do
+            sum=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg n "$(basename "$file")" --arg d "sha256:$sum" 'any(.assets[]; .name==$n and .digest==$d)' draft.json
+          done
+          gh release edit "$tag" -R "$repo" --draft=false --latest
+          gh api "repos/$repo/releases/latest" > latest.json
+          jq -e --arg t "$tag" --arg n "$name.img.gz" '.tag_name==$t and (.assets|map(select(.name|endswith(".img.gz")))|map(.name)==[$n])' latest.json
+          jq -r '.html_url, .assets[].browser_download_url' latest.json
