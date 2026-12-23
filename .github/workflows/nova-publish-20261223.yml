@@ -33,7 +33,7 @@ jobs:
           mkdir dist target
           gh run download 51253529587 -R "$GITHUB_REPOSITORY" -n ScarabOS-Nova-microSD -D image
           gh run download 51253529587 -R "$GITHUB_REPOSITORY" -n ScarabOS-Nova-update-test -D update
-          grep -Fx "$build" image/commit.txt update/commit.txt
+          for meta in image/commit.txt update/commit.txt; do grep -Fx "$build" "$meta"; done
           mv image/ScarabOS-*.img.gz "dist/$name.img.gz"
           mv "update/$name.tar" dist/
           cd dist
@@ -61,8 +61,8 @@ jobs:
           [Read-only Nova verifier](https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/blob/23902e1f173f7d8e94a4da84587dadf72d50cbc3/tools/verify-nova-update.py) · [Build](https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/actions/runs/51253529587)
           EOF
           gh release create "$tag" -R "$repo" --draft --target "$build" --title "ScarabOS Neon Flow · RP Nova · 2026-12-23" --notes-file notes.md dist/*
-          gh release view "$tag" -R "$repo" --json assets,isDraft > draft.json
-          jq -e '.isDraft and (.assets|length==4)' draft.json
+          gh api "repos/$repo/releases" | jq --arg t "$tag" '.[]|select(.tag_name==$t)' > draft.json
+          jq -e '.draft and (.assets|length==4)' draft.json
           for file in dist/*; do
             sum=$(sha256sum "$file" | cut -d' ' -f1)
             jq -e --arg n "$(basename "$file")" --arg d "sha256:$sum" 'any(.assets[]; .name==$n and .digest==$d)' draft.json
