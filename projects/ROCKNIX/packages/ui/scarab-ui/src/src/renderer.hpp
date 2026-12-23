@@ -10,6 +10,9 @@
 namespace scarab {
 
 struct UIState {
+    static constexpr uint32_t introMs = 1550;
+    bool introActive = false;
+    uint32_t introStart = 0;
     ScreenMode screen = ScreenMode::SystemCarousel;
     int highlightedSystem = 0;
     float carouselAnimIndex = 0.0f;
@@ -24,6 +27,19 @@ struct UIState {
     int romImpIndex = 0;
     int emuMgrIndex = 0;
     int updaterIndex = 0;
+    int folderIndex = 0;
+    std::vector<std::string> folders, trail;
+    std::string folderSystem, chosenFolder, storageStatus;
+    int optionIndex = 0;
+    int bindIndex = 0;
+    bool listening = false;
+    std::string buttons = "0123456789";
+    std::string keyName(int action) const {
+        static const char* names[] = {"A","B","X","Y","L1","R1","L3","R3","SELECT","START"};
+        return names[buttons.at(action) - '0'];
+    }
+    struct OptionRow { std::string key, label, value; bool engine = false; };
+    std::vector<OptionRow> options;
 
     // On-screen gamepad keyboard for Wi-Fi password entry
     std::string wifiTargetSsid;
@@ -47,7 +63,7 @@ public:
     ScarabRenderer(SDL_Renderer* renderer, int width, int height);
     ~ScarabRenderer();
 
-    bool loadFonts();
+    bool loadFonts(int percent = 100);
     void render(const UIState& ui,
                 const std::vector<GameSystem>& systems,
                 const std::map<std::string, std::vector<RomEntry>>& romsBySystem,
@@ -64,8 +80,11 @@ private:
     std::unique_ptr<FontAtlas> fontBody_;
     std::unique_ptr<FontAtlas> fontTitle_;
     std::unique_ptr<FontAtlas> fontHero_;
+    std::string splashPath_;
     SDL_Texture* logoTex_ = nullptr;
-    std::map<std::string, SDL_Texture*> imageCache_;
+    struct Image { SDL_Texture* texture; uint64_t bytes, used; };
+    std::map<std::string, Image> imageCache_;
+    uint64_t imageBytes_ = 0, imageTick_ = 0;
 
     void setColor(ColorRGB c, uint8_t alphaOverride = 255);
     void fillRect(int x, int y, int w, int h, ColorRGB c, uint8_t alpha = 255);
@@ -80,6 +99,8 @@ private:
     void drawTextClipped(const FontAtlas* font, const std::string& text, int x, int y, int maxW, ColorRGB c, uint8_t alpha = 255);
     void drawTextWrapped(const FontAtlas* font, const std::string& text, int x, int y, int maxW, int maxLines, int lineH, ColorRGB c, uint8_t alpha = 255);
 
+    void drawIntro(uint32_t elapsed);
+    void drawNeonFlow(int centerY, float phase);
     void drawScarabLogo(int x, int y, int size);
     void drawStylizedCartridge(int x, int y, int w, int h, const RomEntry& rom, ColorRGB sig);
     SDL_Texture* loadImageCached(const std::string& path);

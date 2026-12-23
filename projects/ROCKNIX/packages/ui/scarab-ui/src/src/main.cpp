@@ -10,8 +10,13 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <fstream>
 #include <string>
 #include <vector>
+#include <chrono>
+#include <future>
+#include <functional>
+#include <memory>
 
 using namespace scarab;
 
@@ -69,7 +74,7 @@ int main(int argc, char* argv[]) {
     std::string startScreen;
     int winW = 1280;
     int winH = 960;
-    bool windowed = false;
+    bool windowed = false, demo = false, skipIntro = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -77,6 +82,8 @@ int main(int argc, char* argv[]) {
         else if (arg == "--state-file" && i + 1 < argc) statePath = argv[++i];
         else if (arg == "--screenshot" && i + 1 < argc) screenshotPath = argv[++i];
         else if (arg == "--screen" && i + 1 < argc) startScreen = argv[++i];
+        else if (arg == "--no-intro") skipIntro = true;
+        else if (arg == "--demo") demo = true;
         else if (arg == "--windowed") windowed = true;
         else if (arg == "--width" && i + 1 < argc) winW = std::atoi(argv[++i]);
         else if (arg == "--height" && i + 1 < argc) winH = std::atoi(argv[++i]);
@@ -144,34 +151,72 @@ int main(int argc, char* argv[]) {
     SDL_RenderSetLogicalSize(sdlRen, 1280, 960);
     SDL_ShowCursor(windowed ? SDL_ENABLE : SDL_DISABLE);
 
-    ScarabRenderer renderer(sdlRen, 1280, 960);
-    if (!renderer.loadFonts()) {
+    auto view = std::make_unique<ScarabRenderer>(sdlRen, 1280, 960);
+    auto& renderer = *view;
+    RomScanner scanner(romsDir, statePath);
+    scanner.loadState();
+    if (!renderer.loadFonts(scanner.state().options.fontPercent)) {
         std::cerr << "Warning: No TrueType font found; text will not render.\n";
     }
 
-    auto systems = buildDefaultSystemsCatalog();
+    auto systems = RomScanner::visibleSystems(scanner.state().options);
+    if (systems.empty()) systems = buildDefaultSystemsCatalog();
     std::map<std::string, std::vector<RomEntry>> romsBySystem;
-    RomScanner scanner(romsDir, statePath);
-    scanner.loadState();
-
     UIState ui;
-    ui.highlightedSystem = 3; // Default focus: PlayStation 2 (ARMSX2 v3.0)
+    auto focusSystem = [&](const std::string& tag) {
+        ui.highlightedSystem = 0;
+        for (size_t i = 0; i < systems.size(); ++i)
+            if (systems[i].tag == tag) ui.highlightedSystem = static_cast<int>(i);
+        ui.carouselAnimIndex = static_cast<float>(ui.highlightedSystem);
+    };
+    focusSystem("ps2");
+    ui.buttons = scanner.state().options.buttons;
+    bool libraryDirty = false;
+    auto refreshOptions = [&]() {
+        const auto& pref = scanner.state().options;
+        ui.options = {
+            {"font", "Text size", std::to_string(pref.fontPercent) + "%"},
+            {"internal", "Scan extra ROM folders", pref.internal ? "ON" : "OFF"},
+            {"rescan", "Scan now", pref.internal ? "SD + EXTRA" : "MICROSD"},
+            {"reset", "Show all systems and emulators", "RESTORE"}
+        };
+        for (const auto& sys : buildDefaultSystemsCatalog()) {
+            bool hidden = pref.hidden.count(sys.tag);
+            ui.options.push_back({sys.tag, sys.name, hidden ? "HIDDEN" : "VISIBLE"});
+            for (const auto& emu : sys.emulators) {
+                auto key = sys.tag + "/" + emu.id;
+                ui.options.push_back({key, emu.displayName,
+                    pref.hidden.count(key) ? "HIDDEN" : (hidden ? "SYSTEM OFF" : "VISIBLE"), true});
+            }
+        }
+    };
+    refreshOptions();
     ui.carouselAnimIndex = static_cast<float>(ui.highlightedSystem);
-    ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
-    ui.demoModeActive = (ui.totalScannedRoms == 0);
+    if (!screenshotPath.empty()) {
+        ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, demo);
+        ui.demoModeActive = demo;
+    }
 
     HardwareController hwCtl;
     HardwareStatus hw;
+    hw.amoledPureBlack = scanner.state().pureBlack;
+    HardwareController::loadRgb(hw.rgb, "/storage/.config/scarab/rgb.conf");
     if (!screenshotPath.empty()) {
         hwCtl.poll(hw);
     }
 
-    if (startScreen == "gamelist") {
+    if (startScreen == "folders") {
+        ui.quickView = QuickView::Folders;
+        ui.folderSystem = systems[ui.highlightedSystem].tag;
+        ui.folders = RomScanner::sharedFolders();
+    } else if (startScreen == "remap") ui.quickView = QuickView::Remap;
+    else if (startScreen == "library") ui.quickView = QuickView::LibraryOptions;
+    else if (startScreen == "gamelist") {
         ui.screen = ScreenMode::GameList;
     } else if (startScreen == "quickmenu") {
         ui.quickView = QuickView::Main;
     } else if (startScreen == "network") {
-        hwCtl.scanWifiNetworks(hw);
+        if (!screenshotPath.empty()) hwCtl.scanWifiNetworks(hw);
         ui.quickView = QuickView::Network;
     } else if (startScreen == "rgb") {
         ui.quickView = QuickView::RgbLights;
@@ -183,18 +228,14 @@ int main(int argc, char* argv[]) {
         ui.ctrlLive.btnA = true; ui.ctrlLive.dpadUp = true;
         ui.ctrlLive.totalButtonsTested = 4;
     } else if (startScreen == "roms") {
-        hw.net.activeSsid = "Scarab_5GHz";
-        hw.net.ipAddress = "192.168.1.42";
-        hw.webdropRunning = true;
-        hw.lastImportSummary = "WebDrop LIVE at http://192.168.1.42:8080";
+
         ui.quickView = QuickView::RomImporter;
     } else if (startScreen == "emulators") {
         ui.emuMgrIndex = 5; // PlayStation 2 (ARMSX2 v3.0)
         ui.quickView = QuickView::EmulatorManager;
     } else if (startScreen == "updater") {
-        hw.net.activeSsid = "Scarab_5GHz";
-        hw.net.ipAddress = "192.168.1.42";
-        hwCtl.checkForUpdates(hw);
+        if (!screenshotPath.empty()) hwCtl.checkForUpdates(hw);
+
         ui.quickView = QuickView::Updater;
     }
 
@@ -222,9 +263,7 @@ int main(int argc, char* argv[]) {
         const auto& sys = systems[ui.highlightedSystem];
         auto it = romsBySystem.find(sys.tag);
         activeGames = (it != romsBySystem.end()) ? it->second : std::vector<RomEntry>{};
-        for (auto& g : activeGames) {
-            g.isFavorite = scanner.state().favorites.count(g.id) > 0 || g.isFavorite;
-        }
+
         sortGameList(activeGames, ui.sortOrder);
         if (ui.focusedGame >= static_cast<int>(activeGames.size())) {
             ui.focusedGame = std::max(0, static_cast<int>(activeGames.size()) - 1);
@@ -236,12 +275,93 @@ int main(int argc, char* argv[]) {
         renderer.render(ui, systems, romsBySystem, activeGames, hw);
         bool ok = renderer.saveScreenshotBMP(screenshotPath);
         for (auto* c : controllers) SDL_GameControllerClose(c);
+        view.reset();
         SDL_DestroyRenderer(sdlRen);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return ok ? 0 : 2;
     }
 
+    struct Library {
+        std::vector<GameSystem> systems;
+        decltype(romsBySystem) games;
+        int count = 0;
+        int internal = 0;
+        bool available = false, mounted = false, missing = false;
+    };
+    std::future<Library> scan;
+    bool scanAgain = false;
+    auto startScan = [&]() {
+        if (scan.valid()) {
+            scanAgain = true;
+            return;
+        }
+        scanAgain = false;
+        showToast(ui, "Scanning library...");
+        scan = std::async(std::launch::async, [scanner, systems, demo]() mutable {
+            Library result{std::move(systems), {}};
+            result.count = scanner.scanAll(result.systems, result.games, demo);
+            result.internal = scanner.internalCount;
+            result.available = scanner.internalAvailable;
+            result.mounted = scanner.sharedMounted;
+            result.missing = scanner.folderMissing;
+            return result;
+        });
+    };
+    startScan();
+
+    // Keep SDL and UI state on this thread. Workers own their snapshots.
+    struct Result {
+        HardwareStatus hw;
+        std::string message;
+        bool rescan = false;
+    };
+    using Job = std::function<std::string(HardwareController&, HardwareStatus&)>;
+    std::future<Result> work;
+    bool importing = false;
+    bool pollActive = false;
+    Job queued;
+    bool queuedImport = false;
+    auto submit = [&](Job job, bool rescan = false, bool poll = false) {
+        if (work.valid()) {
+            if (pollActive && !queued) {
+                queued = std::move(job);
+                queuedImport = rescan;
+            } else showToast(ui, "Hardware busy - retry shortly");
+            return;
+        }
+        importing = rescan;
+        pollActive = poll;
+        if (!poll) showToast(ui, rescan ? "Importing USB games..." : "Working...");
+        work = std::async(std::launch::async, [hw, job = std::move(job), rescan]() mutable {
+            HardwareController ctl;
+            auto message = job(ctl, hw);
+            return Result{std::move(hw), std::move(message), rescan};
+        });
+    };
+    auto refreshNetwork = [&]() {
+        submit([](auto& ctl, auto& h) { ctl.pollNetwork(h); return ""; });
+    };
+    auto checkRelease = [&]() {
+        submit([](auto& ctl, auto& h) { return ctl.checkForUpdates(h); });
+    };
+    if (startScreen == "network")
+        submit([](auto& ctl, auto& h) { return ctl.scanWifiNetworks(h); });
+    if (startScreen == "updater") checkRelease();
+
+    auto updateGame = [&](const RomEntry& game) {
+        auto& library = romsBySystem[systems[ui.highlightedSystem].tag];
+        for (auto& entry : library) {
+            if (entry.id == game.id) {
+                entry = game;
+                break;
+            }
+        }
+        auto id = game.id;
+        rebuildActiveGames();
+        for (size_t i = 0; i < activeGames.size(); ++i)
+            if (activeGames[i].id == id) ui.focusedGame = static_cast<int>(i);
+    };
     auto triggerRumble = [&]() {
         for (auto* gc : controllers) {
             SDL_GameControllerRumble(gc, 0xA000, 0xD000, 450);
@@ -274,13 +394,18 @@ int main(int argc, char* argv[]) {
             return;
         }
 
-        scanner.incrementPlayCount(rom.id);
         SDL_HideWindow(window);
         LaunchResult res = EmulatorLauncher::launch(sys, rom);
         SDL_ShowWindow(window);
         SDL_RaiseWindow(window);
+        if (res.ok) {
+            if (scanner.incrementPlayCount(rom.id)) {
+                ++rom.playCount;
+                updateGame(rom);
+            } else res.message = "Could not save play count";
+        }
         showToast(ui, res.message);
-        rebuildActiveGames();
+
     };
 
     static const std::vector<std::vector<std::string>> kKbLower = {
@@ -299,11 +424,187 @@ int main(int argc, char* argv[]) {
     enum class Action { None, Up, Down, Left, Right, Confirm, Back, X, Y, L1, R1, L3, R3, Select, Start };
 
     bool running = true;
-    uint32_t lastHwPoll = SDL_GetTicks();
+    uint32_t lastHwPoll = SDL_GetTicks() - 6000u;
     uint32_t lastAxisNav = 0;
 
+    enum class Power { None, Reboot, Off, Switch };
+    Power pending = Power::None;
+    Uint32 requestedAt = 0;
+    auto requestPower = [&](Power action) {
+        if (queued || importing || queuedImport || scan.valid() || (work.valid() && !pollActive)) {
+            showToast(ui, "Wait for current operation");
+            return;
+        }
+        pending = action;
+        requestedAt = SDL_GetTicks();
+        std::string label = action == Power::Off ? "Power off" :
+                            action == Power::Reboot ? "Restart" : "Switch to ES";
+        showToast(ui, label + "? A: confirm / B: cancel", 5000);
+    };
+    auto toggleTheme = [&]() {
+        if (!scanner.setPureBlack(!hw.amoledPureBlack)) {
+            showToast(ui, "Could not save appearance");
+            return;
+        }
+        hw.amoledPureBlack = scanner.state().pureBlack;
+        showToast(ui, hw.amoledPureBlack ? "Pure Black" : "Neon Flow");
+    };
+    const Action bindings[] = {Action::Confirm, Action::Back, Action::X, Action::Y, Action::L1,
+                               Action::R1, Action::L3, Action::R3, Action::Select, Action::Start};
+    auto saveButtons = [&](const std::string& map) {
+        auto prefs = scanner.state().options;
+        prefs.buttons = map;
+        ui.listening = false;
+        if (!scanner.setOptions(prefs)) { showToast(ui, "Cannot save controls"); return; }
+        ui.buttons = map;
+        showToast(ui, "ScarabOS controls saved");
+    };
+    auto rgbFailure = []() -> std::string {
+        std::ifstream log("/storage/.config/scarab/rgb.log");
+        std::string line;
+        std::getline(log,line);
+        if (line.find("Missing") == 0) return "RGB: missing or inaccessible LED nodes";
+        if (line.find("Brightness mismatch") == 0) return "RGB: brightness readback failed";
+        if (line.find("Write failed") == 0) return "RGB: LED write failed";
+        if (line.find("Unexpected channel") == 0) return "RGB: unknown LED channel order";
+        if (line.find("Lock failed") == 0) return "RGB busy - retry";
+        return "RGB command failed - see scarab/rgb.log";
+    };
+    auto listFolders = [&]() {
+        ui.folderIndex = 0;
+        ui.folders = RomScanner::sharedFolders(ui.trail.empty() ? "" : ui.trail.back());
+    };
     auto handleAction = [&](Action act) {
         if (act == Action::None) return;
+        if (pending != Power::None) {
+            Power action = pending;
+            pending = Power::None;
+            if (act != Action::Confirm || SDL_GetTicks() - requestedAt >= 5000 ||
+                importing || queuedImport || scan.valid() || (work.valid() && !pollActive)) {
+                showToast(ui, "Cancelled");
+            } else if (action == Power::Switch) {
+                const auto message = hwCtl.switchToEmulationStation();
+                showToast(ui, message);
+                if (message != "Hardware command failed") running = false;
+            } else {
+                showToast(ui, action == Power::Off ? hwCtl.triggerShutdown() : hwCtl.triggerReboot());
+            }
+            return;
+        }
+        if (ui.quickView == QuickView::Remap) {
+            // Keep this screen on factory navigation even after swapping A and B.
+            if (ui.listening) {
+                if (act == Action::Back || act == Action::Start) ui.listening = false;
+                return;
+            }
+            if (act == Action::Up) ui.bindIndex = (ui.bindIndex + 10) % 11;
+            if (act == Action::Down) ui.bindIndex = (ui.bindIndex + 1) % 11;
+            if (act == Action::Back || act == Action::Start) ui.quickView = QuickView::Main;
+            if (act == Action::Confirm) {
+                if (ui.bindIndex == 10) saveButtons("0123456789");
+                else ui.listening = true;
+            }
+            return;
+        }
+        if (scan.valid() && (act == Action::Select ||
+            (ui.quickView == QuickView::None && ui.screen == ScreenMode::GameList &&
+             (act == Action::Y || act == Action::Confirm)) ||
+            (ui.quickView == QuickView::EmulatorManager && ui.emuMgrIndex >= 2 &&
+             (act == Action::Left || act == Action::Right || act == Action::Confirm)))) {
+            showToast(ui, "Waiting for library scan");
+            return;
+        }
+
+        if (ui.quickView == QuickView::Folders) {
+            int count = int(ui.folders.size()) + 1;
+            int step = act == Action::Up ? -1 : act == Action::Down ? 1 :
+                       act == Action::L1 ? -10 : act == Action::R1 ? 10 : 0;
+            ui.folderIndex = (ui.folderIndex + step % count + count) % count;
+            if (act == Action::Back) {
+                if (ui.trail.empty()) ui.quickView = QuickView::LibraryOptions;
+                else { ui.trail.pop_back(); listFolders(); }
+            } else if (act == Action::Confirm && ui.folderIndex) {
+                ui.trail.push_back(ui.folders.at(ui.folderIndex - 1));
+                listFolders();
+            } else if (act == Action::Confirm) {
+                auto pref = scanner.state().options;
+                if (ui.trail.empty()) {
+                    if (!pref.folders.erase(ui.folderSystem)) { ui.quickView = QuickView::LibraryOptions; return; }
+                } else if (ui.trail.size() == 1) {
+                    showToast(ui,"Open a subfolder first");
+                    return;
+                } else {
+                    pref.folders[ui.folderSystem] = ui.trail.back();
+                    pref.internal = true;
+                }
+                if (!scanner.setOptions(pref)) { showToast(ui,"Cannot save folder"); return; }
+                libraryDirty = true;
+                refreshOptions();
+                ui.quickView = QuickView::LibraryOptions;
+                showToast(ui,"Saved. Close Library to scan.");
+            }
+            return;
+        }
+        if (ui.quickView == QuickView::LibraryOptions) {
+            const int n = static_cast<int>(ui.options.size());
+            if (act == Action::Up || act == Action::Down || act == Action::L1 || act == Action::R1) {
+                int step = act == Action::Up ? -1 : act == Action::Down ? 1 : act == Action::L1 ? -10 : 10;
+                ui.optionIndex = (ui.optionIndex + step + n) % n;
+                return;
+            }
+            bool close = act == Action::Back || act == Action::Start;
+            auto key = ui.options[ui.optionIndex].key;
+            if (act == Action::X && ui.optionIndex >= 4 && !ui.options[ui.optionIndex].engine && key != "ports") {
+                ui.folderSystem = key;
+                const auto& saved = scanner.state().options.folders;
+                ui.chosenFolder = saved.count(key) ? saved.at(key) : "";
+                ui.trail.clear();
+                listFolders();
+                ui.quickView = QuickView::Folders;
+                return;
+            }
+            if (!close && act != Action::Confirm &&
+                !(key == "font" && (act == Action::Left || act == Action::Right))) return;
+            if (close || key == "rescan") {
+                ui.quickView = QuickView::Main;
+                if (libraryDirty || !close) {
+                    const auto focus = systems[ui.highlightedSystem].tag;
+                    systems = RomScanner::visibleSystems(scanner.state().options);
+                    focusSystem(focus);
+                    ui.screen = ScreenMode::SystemCarousel;
+                    ui.focusedGame = 0;
+                    rebuildActiveGames();
+                    libraryDirty = false;
+                    startScan();
+                }
+                return;
+            }
+            auto pref = scanner.state().options;
+            if (key == "font") {
+                pref.fontPercent = 100 + (pref.fontPercent - 100 + (act == Action::Left ? 20 : 10)) % 30;
+            } else if (key == "internal") pref.internal = !pref.internal;
+            else if (key == "reset") pref.hidden.clear();
+            else {
+                if (!pref.hidden.erase(key)) pref.hidden.insert(key);
+                for (const auto& sys : buildDefaultSystemsCatalog()) {
+                    if (std::all_of(sys.emulators.begin(), sys.emulators.end(), [&](const auto& e) {
+                        return pref.hidden.count(sys.tag + "/" + e.id);
+                    })) {
+                        showToast(ui, "Keep one emulator or hide the system");
+                        return;
+                    }
+                }
+                if (RomScanner::visibleSystems(pref).empty()) {
+                    showToast(ui, "Keep one system visible");
+                    return;
+                }
+            }
+            if (!scanner.setOptions(pref)) { showToast(ui, "Cannot save settings"); return; }
+            if (key == "font") renderer.loadFonts(pref.fontPercent);
+            else libraryDirty = true;
+            refreshOptions();
+            return;
+        }
 
         // 1. Virtual Keyboard for Wi-Fi Password
         if (ui.quickView == QuickView::WifiKeyboard) {
@@ -334,7 +635,9 @@ int main(int argc, char* argv[]) {
                     ui.quickView = QuickView::Network;
                     break;
                 case Action::Start:
-                    showToast(ui, hwCtl.connectWifi(hw, ui.wifiTargetSsid, ui.wifiPasswordBuf));
+                    submit([ssid = ui.wifiTargetSsid, pass = ui.wifiPasswordBuf](auto& ctl, auto& h) {
+                            return ctl.connectWifi(h, ssid, pass);
+                        });
                     ui.quickView = QuickView::Network;
                     break;
                 case Action::Confirm: {
@@ -343,7 +646,9 @@ int main(int argc, char* argv[]) {
                     else if (key == "SPACE") ui.wifiPasswordBuf += ' ';
                     else if (key == "DEL") { if (!ui.wifiPasswordBuf.empty()) ui.wifiPasswordBuf.pop_back(); }
                     else if (key == "CONNECT") {
-                        showToast(ui, hwCtl.connectWifi(hw, ui.wifiTargetSsid, ui.wifiPasswordBuf));
+                        submit([ssid = ui.wifiTargetSsid, pass = ui.wifiPasswordBuf](auto& ctl, auto& h) {
+                            return ctl.connectWifi(h, ssid, pass);
+                        });
                         ui.quickView = QuickView::Network;
                     } else {
                         ui.wifiPasswordBuf += key;
@@ -373,21 +678,21 @@ int main(int argc, char* argv[]) {
                 case Action::Right:
                 case Action::Confirm:
                     if (ui.netMenuIndex == 0) {
-                        showToast(ui, hwCtl.setAirplaneMode(hw, !hw.net.airplaneMode));
+                        submit([](auto& ctl, auto& h) { return ctl.setAirplaneMode(h, !h.net.airplaneMode); });
                     } else if (ui.netMenuIndex == 1) {
-                        showToast(ui, hwCtl.setWifiEnabled(hw, !hw.net.wifiEnabled));
+                        submit([](auto& ctl, auto& h) { return ctl.setWifiEnabled(h, !h.net.wifiEnabled); });
                     } else if (ui.netMenuIndex == 2) {
-                        showToast(ui, hwCtl.setBluetoothEnabled(hw, !hw.net.bluetoothEnabled));
+                        submit([](auto& ctl, auto& h) { return ctl.setBluetoothEnabled(h, !h.net.bluetoothEnabled); });
                     } else if (ui.netMenuIndex == 3 && act == Action::Confirm) {
-                        showToast(ui, hwCtl.scanWifiNetworks(hw));
+                        submit([](auto& ctl, auto& h) { return ctl.scanWifiNetworks(h); });
                     } else if (ui.netMenuIndex == 4 && act == Action::Confirm) {
-                        showToast(ui, hwCtl.disconnectWifi(hw));
+                        submit([](auto& ctl, auto& h) { return ctl.disconnectWifi(h); });
                     } else if (ui.netMenuIndex >= 5 && act == Action::Confirm) {
                         int nIdx = ui.netMenuIndex - 5;
                         if (nIdx >= 0 && nIdx < static_cast<int>(hw.net.networks.size())) {
                             const auto& target = hw.net.networks[nIdx];
                             if (target.security.empty()) {
-                                showToast(ui, hwCtl.connectWifi(hw, target.ssid, ""));
+                                submit([ssid = target.ssid](auto& ctl, auto& h) { return ctl.connectWifi(h, ssid, ""); });
                             } else {
                                 ui.wifiTargetSsid = target.ssid;
                                 ui.wifiPasswordBuf.clear();
@@ -405,6 +710,25 @@ int main(int argc, char* argv[]) {
         // 3. RGB Joystick Lights Studio Modal
         if (ui.quickView == QuickView::RgbLights) {
             constexpr int kRgbItems = 9;
+            if (act == Action::X) {
+                submit([rgbFailure](auto& ctl, auto& h) {
+                    const auto before = h.rgb;
+                    h.rgb = RgbState{};
+                    h.rgb.mode = RgbMode::Static;
+                    h.rgb.dualTone = true;
+                    h.rgb.brightness = 180;
+                    h.rgb.presetIndex = -1;
+                    h.rgb.lr = 255; h.rgb.lg = 0; h.rgb.lb = 0;
+                    h.rgb.r = 0; h.rgb.g = 0; h.rgb.b = 255;
+                    auto result = ctl.applyRgb(h);
+                    if (result == "Hardware command failed") {
+                        h.rgb = before;
+                        return rgbFailure();
+                    }
+                    return std::string("RGB test saved: left RED / right BLUE");
+                });
+                return;
+            }
             switch (act) {
                 case Action::Up:
                     ui.rgbMenuIndex = (ui.rgbMenuIndex - 1 + kRgbItems) % kRgbItems;
@@ -420,46 +744,38 @@ int main(int argc, char* argv[]) {
                 case Action::Right:
                 case Action::Confirm: {
                     int dir = (act == Action::Left) ? -1 : 1;
-                    switch (ui.rgbMenuIndex) {
-                        case 0: {
-                            int m = (static_cast<int>(hw.rgb.mode) + dir + 5) % 5;
-                            hw.rgb.mode = static_cast<RgbMode>(m);
-                            showToast(ui, hwCtl.applyRgb(hw));
-                            break;
+                    submit([index = ui.rgbMenuIndex, dir, rgbFailure](auto& ctl, auto& h) {
+                        const auto previous = h.rgb;
+                        std::string message;
+                        if (index == 1 || (index >= 3 && index <= 6)) {
+                            if (h.rgb.mode != RgbMode::Breathing) h.rgb.mode = RgbMode::Static;
+                            if (!h.rgb.brightness) h.rgb.brightness = 180;
+                            if (index != 1) h.rgb.presetIndex = -1;
                         }
-                        case 1:
-                            showToast(ui, hwCtl.applyRgbPreset(hw, hw.rgb.presetIndex + dir));
-                            break;
-                        case 2:
-                            hw.rgb.brightness = std::clamp(hw.rgb.brightness + dir * 25, 0, 255);
-                            showToast(ui, hwCtl.applyRgb(hw));
-                            break;
-                        case 3:
-                            hw.rgb.r = std::clamp(hw.rgb.r + dir * 15, 0, 255);
-                            showToast(ui, hwCtl.applyRgb(hw));
-                            break;
-                        case 4:
-                            hw.rgb.g = std::clamp(hw.rgb.g + dir * 15, 0, 255);
-                            showToast(ui, hwCtl.applyRgb(hw));
-                            break;
-                        case 5:
-                            hw.rgb.b = std::clamp(hw.rgb.b + dir * 15, 0, 255);
-                            showToast(ui, hwCtl.applyRgb(hw));
-                            break;
-                        case 6:
-                            hw.rgb.dualTone = !hw.rgb.dualTone;
-                            hw.rgb.lr = 157; hw.rgb.lg = 78; hw.rgb.lb = 221;
-                            showToast(ui, hwCtl.applyRgb(hw));
-                            break;
-                        case 7:
-                            hw.rgb.mode = RgbMode::Off;
-                            hw.rgb.brightness = 0;
-                            showToast(ui, hwCtl.applyRgb(hw));
-                            break;
-                        case 8:
-                            showToast(ui, hwCtl.applyRgb(hw) + " [SAVED]");
-                            break;
-                    }
+                        switch (index) {
+                            case 0: {
+                                constexpr int count = int(RgbMode::Count);
+                                h.rgb.mode = static_cast<RgbMode>((int(h.rgb.mode) + dir + count) % count);
+                                break;
+                            }
+                            case 1: message = ctl.applyRgbPreset(h, h.rgb.presetIndex + dir); break;
+                            case 2:
+                                h.rgb.brightness = std::clamp(h.rgb.brightness + dir * 25, 0, 255);
+                                if (h.rgb.brightness && h.rgb.mode == RgbMode::Off) h.rgb.mode = RgbMode::Static;
+                                break;
+                            case 3: h.rgb.r = std::clamp(h.rgb.r + dir * 15, 0, 255); break;
+                            case 4: h.rgb.g = std::clamp(h.rgb.g + dir * 15, 0, 255); break;
+                            case 5: h.rgb.b = std::clamp(h.rgb.b + dir * 15, 0, 255); break;
+                            case 6:
+                                h.rgb.dualTone = !h.rgb.dualTone;
+                                h.rgb.lr = 157; h.rgb.lg = 78; h.rgb.lb = 221;
+                                break;
+                            case 7: h.rgb.mode = RgbMode::Off; break;
+                        }
+                        if (index != 1) message = ctl.applyRgb(h);
+                        if (message == "Hardware command failed") { h.rgb = previous; return rgbFailure(); }
+                        return message;
+                    });
                     break;
                 }
                 default: break;
@@ -486,32 +802,28 @@ int main(int argc, char* argv[]) {
                 case Action::Confirm:
                     switch (ui.romImpIndex) {
                         case 0:
-                            showToast(ui, hwCtl.toggleWebDrop(hw, !hw.webdropRunning), 4200);
+                            submit([](auto& ctl, auto& h) { return ctl.toggleWebDrop(h, !h.webdropRunning); });
                             break;
                         case 1:
                             if (act == Action::Confirm) {
-                                showToast(ui, hwCtl.importRomsFromUsb(hw), 4200);
-                                ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
-                                ui.demoModeActive = (ui.totalScannedRoms == 0);
-                                rebuildActiveGames();
+                                submit([](auto& ctl, auto& h) { return ctl.importRomsFromUsb(h); }, true);
+
                             }
                             break;
                         case 2:
                             if (act == Action::Confirm) {
-                                showToast(ui, hwCtl.initRomDirectories(), 3200);
+                                submit([](auto& ctl, auto& h) { return ctl.initRomDirectories(); });
                             }
                             break;
                         case 3:
                             if (act == Action::Confirm) {
-                                ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
-                                ui.demoModeActive = (ui.totalScannedRoms == 0);
-                                rebuildActiveGames();
-                                showToast(ui, "Library Rescanned: " + std::to_string(ui.totalScannedRoms) + " physical ROM(s) linked");
+                                startScan();
+
                             }
                             break;
                         case 4:
                             if (act == Action::Confirm) {
-                                hwCtl.pollNetwork(hw);
+                                refreshNetwork();
                                 ui.netMenuIndex = 0;
                                 ui.quickView = QuickView::Network;
                             }
@@ -549,10 +861,10 @@ int main(int argc, char* argv[]) {
                     int dir = (act == Action::Left) ? -1 : 1;
                     if (ui.emuMgrIndex == 0) {
                         int nextScale = ((hw.rpNovaScale - 1 + dir + 4) % 4) + 1;
-                        showToast(ui, hwCtl.setRpNovaScale(hw, nextScale));
+                        submit([nextScale](auto& ctl, auto& h) { return ctl.setRpNovaScale(h, nextScale); });
                     } else if (ui.emuMgrIndex == 1) {
                         if (act == Action::Confirm) {
-                            showToast(ui, hwCtl.applyRpNovaPresets(hw), 3500);
+                            submit([](auto& ctl, auto& h) { return ctl.applyRpNovaPresets(h); });
                         }
                     } else {
                         int sysIdx = ui.emuMgrIndex - 2;
@@ -576,9 +888,9 @@ int main(int argc, char* argv[]) {
             return;
         }
 
-        // 6. ScarabOS OTA Update Detector & Stager Modal
+        // 6. Read-only release check
         if (ui.quickView == QuickView::Updater) {
-            constexpr int kUpdItems = 4;
+            constexpr int kUpdItems = 2;
             switch (act) {
                 case Action::Up:
                     ui.updaterIndex = (ui.updaterIndex - 1 + kUpdItems) % kUpdItems;
@@ -593,19 +905,10 @@ int main(int argc, char* argv[]) {
                 case Action::Confirm:
                     switch (ui.updaterIndex) {
                         case 0:
-                            showToast(ui, hwCtl.checkForUpdates(hw), 3800);
+                            checkRelease();
                             break;
                         case 1:
-                            if (!hw.update.updateAvailable && hw.update.assetUrl.empty()) {
-                                hwCtl.checkForUpdates(hw);
-                            }
-                            showToast(ui, hwCtl.downloadOtaUpdate(hw), 4500);
-                            break;
-                        case 2:
-                            showToast(ui, hwCtl.triggerReboot(), 3500);
-                            break;
-                        case 3:
-                            hwCtl.pollNetwork(hw);
+                            refreshNetwork();
                             ui.netMenuIndex = 0;
                             ui.quickView = QuickView::Network;
                             break;
@@ -618,7 +921,7 @@ int main(int argc, char* argv[]) {
 
         // 7. Main Quick Menu (16 items, scrollable)
         if (ui.quickView == QuickView::Main) {
-            constexpr int kMenuItems = 16;
+            constexpr int kMenuItems = 18;
             switch (act) {
                 case Action::Up:
                     ui.quickMenuIndex = (ui.quickMenuIndex - 1 + kMenuItems) % kMenuItems;
@@ -635,8 +938,12 @@ int main(int argc, char* argv[]) {
                 case Action::Confirm: {
                     int dir = (act == Action::Left) ? -1 : 1;
                     switch (ui.quickMenuIndex) {
+                        case 3:
+                            ui.optionIndex = 0;
+                            ui.quickView = QuickView::LibraryOptions;
+                            break;
                         case 0:
-                            hwCtl.pollNetwork(hw);
+                            refreshNetwork();
                             ui.romImpIndex = 0;
                             ui.quickView = QuickView::RomImporter;
                             break;
@@ -648,69 +955,72 @@ int main(int argc, char* argv[]) {
                             ui.updaterIndex = 0;
                             ui.quickView = QuickView::Updater;
                             if (hw.update.status == "NOT CHECKED") {
-                                showToast(ui, hwCtl.checkForUpdates(hw), 3400);
+                                checkRelease();
                             }
                             break;
-                        case 3:
-                            hwCtl.pollNetwork(hw);
+                        case 4:
+                            refreshNetwork();
                             ui.netMenuIndex = 0;
                             ui.quickView = QuickView::Network;
                             break;
-                        case 4:
+                        case 5:
                             ui.rgbMenuIndex = 0;
                             ui.quickView = QuickView::RgbLights;
                             break;
-                        case 5:
+                        case 6:
                             ui.ctrlLive.leftTrail.clear();
                             ui.ctrlLive.rightTrail.clear();
                             ui.ctrlLive.testedMask = 0;
                             ui.ctrlLive.totalButtonsTested = 0;
                             ui.quickView = QuickView::ControllerTest;
                             break;
-                        case 6: {
-                            int p = (static_cast<int>(hw.powerProfile) + dir + 4) % 4;
-                            showToast(ui, hwCtl.setPowerProfile(hw, static_cast<PowerProfile>(p)));
-                            break;
-                        }
                         case 7:
-                            showToast(ui, hwCtl.setRefreshRate(hw, hw.refreshHz == 120 ? 60 : 120));
+                            ui.bindIndex = 0;
+                            ui.listening = false;
+                            ui.quickView = QuickView::Remap;
                             break;
                         case 8: {
-                            int f = (static_cast<int>(hw.fanProfile) + dir + 4) % 4;
-                            showToast(ui, hwCtl.setFanProfile(hw, static_cast<FanProfile>(f)));
+                            int p = (static_cast<int>(hw.powerProfile) + dir + 4) % 4;
+                            submit([p](auto& ctl, auto& h) { return ctl.setPowerProfile(h, static_cast<PowerProfile>(p)); });
                             break;
                         }
                         case 9:
-                            showToast(ui, hwCtl.adjustBrightness(hw, dir * 10));
+                            submit([](auto& ctl, auto& h) { return ctl.setRefreshRate(h, h.refreshHz == 120 ? 60 : 120); });
                             break;
-                        case 10:
-                            showToast(ui, hwCtl.adjustVolume(hw, dir * 10));
+                        case 10: {
+                            int f = (static_cast<int>(hw.fanProfile) + dir + 4) % 4;
+                            submit([f](auto& ctl, auto& h) { return ctl.setFanProfile(h, static_cast<FanProfile>(f)); });
                             break;
+                        }
                         case 11:
-                            hw.amoledPureBlack = !hw.amoledPureBlack;
-                            showToast(ui, hw.amoledPureBlack ? "AMOLED Pure Black #000000 Enabled" : "AMOLED Ambient Glow Enabled");
+                            submit([dir](auto& ctl, auto& h) { return ctl.adjustBrightness(h, dir * 10); });
                             break;
                         case 12:
-                            ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
-                            ui.demoModeActive = (ui.totalScannedRoms == 0);
-                            rebuildActiveGames();
-                            showToast(ui, "Scan Complete: " + std::to_string(ui.totalScannedRoms) + " ROMs linked");
+                            submit([dir](auto& ctl, auto& h) { return ctl.adjustVolume(h, dir * 10); });
                             break;
                         case 13:
-                            if (act == Action::Confirm) {
-                                showToast(ui, hwCtl.switchToEmulationStation());
-                                running = false;
-                            }
+                            toggleTheme();
                             break;
                         case 14:
+                            startScan();
+
+                            break;
+                        case 15:
                             if (act == Action::Confirm) {
+                                requestPower(Power::Switch);
+
+                            }
+                            break;
+                        case 16:
+                            if (act == Action::Confirm && !importing && !queuedImport && !scan.valid()) {
                                 showToast(ui, hwCtl.triggerSleep());
                                 ui.quickView = QuickView::None;
                             }
                             break;
-                        case 15:
-                            if (act == Action::Left) showToast(ui, hwCtl.triggerReboot());
-                            else if (act == Action::Right) showToast(ui, hwCtl.triggerShutdown());
+                        case 17:
+                            if (act == Action::Left) requestPower(Power::Reboot);
+                            else if (act == Action::Right) requestPower(Power::Off);
+
                             break;
                     }
                     break;
@@ -742,7 +1052,7 @@ int main(int argc, char* argv[]) {
                     rebuildActiveGames();
                     break;
                 case Action::L1:
-                    ui.highlightedSystem = (ui.highlightedSystem - 4 + n) % n;
+                    ui.highlightedSystem = (ui.highlightedSystem + n - (4 % n)) % n;
                     rebuildActiveGames();
                     break;
                 case Action::R1:
@@ -755,13 +1065,11 @@ int main(int argc, char* argv[]) {
                     rebuildActiveGames();
                     break;
                 case Action::X:
-                    ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
-                    rebuildActiveGames();
-                    showToast(ui, "Rescanned /storage/roms: " + std::to_string(ui.totalScannedRoms) + " ROMs");
+                    startScan();
+
                     break;
                 case Action::R3:
-                    hw.amoledPureBlack = !hw.amoledPureBlack;
-                    showToast(ui, "Scarab Amolith AMOLED Calibration Updated");
+                    toggleTheme();
                     break;
                 default: break;
             }
@@ -788,9 +1096,13 @@ int main(int argc, char* argv[]) {
                     break;
                 case Action::Y:
                     if (cnt > 0) {
-                        scanner.toggleFavorite(activeGames[ui.focusedGame].id);
-                        activeGames[ui.focusedGame].isFavorite = !activeGames[ui.focusedGame].isFavorite;
-                        showToast(ui, activeGames[ui.focusedGame].isFavorite ? "Pinned to Favorites *" : "Removed from Favorites");
+                        auto& game = activeGames[ui.focusedGame];
+                        if (scanner.setFavorite(game.id, !game.isFavorite)) {
+                            game.isFavorite = !game.isFavorite;
+                            showToast(ui, game.isFavorite ? "Pinned to Favorites" : "Removed from Favorites");
+                            updateGame(game);
+                        } else showToast(ui, "Could not save favorite");
+
                     }
                     break;
                 case Action::L3: {
@@ -802,22 +1114,27 @@ int main(int argc, char* argv[]) {
                     break;
                 }
                 case Action::R3:
-                    hw.amoledPureBlack = !hw.amoledPureBlack;
-                    showToast(ui, "Scarab Amolith AMOLED Calibration Updated");
+                    toggleTheme();
                     break;
                 case Action::X:
-                    ui.totalScannedRoms = scanner.scanAll(systems, romsBySystem, true);
-                    rebuildActiveGames();
-                    showToast(ui, "Rescanned Sector: " + std::to_string(activeGames.size()) + " titles");
+                    startScan();
+
                     break;
                 default: break;
             }
         }
     };
 
+    ui.introActive = !skipIntro && startScreen.empty() && !hw.amoledPureBlack;
+    ui.introStart = SDL_GetTicks();
     while (running) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+            // An input dismisses the overlay and is handled normally in this frame.
+            if (ev.type == SDL_KEYDOWN || ev.type == SDL_CONTROLLERBUTTONDOWN ||
+                (ev.type == SDL_CONTROLLERAXISMOTION && std::abs(int(ev.caxis.value)) > 18000 &&
+                 (ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX || ev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY)))
+                ui.introActive = false;
             if (ev.type == SDL_QUIT) {
                 running = false;
             } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) {
@@ -828,7 +1145,14 @@ int main(int argc, char* argv[]) {
                 if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
                     bool down = (ev.type == SDL_KEYDOWN);
                     switch (ev.key.keysym.sym) {
-                        case SDLK_ESCAPE: if (down) ui.quickView = QuickView::Main; break;
+                        case SDLK_ESCAPE: case SDLK_BACKSPACE: case SDLK_AC_BACK:
+                            c.btnBack = down;
+                            if (down && !ev.key.repeat) {
+                                if (ev.key.keysym.sym == SDLK_ESCAPE && (c.testedMask & (1u << 17)))
+                                    ui.quickView = QuickView::Main;
+                                markTestedBit(c, 17);
+                            }
+                            break;
                         case SDLK_UP:    c.dpadUp = down;    if (down) markTestedBit(c, 0); break;
                         case SDLK_DOWN:  c.dpadDown = down;  if (down) markTestedBit(c, 1); break;
                         case SDLK_LEFT:  c.dpadLeft = down;  if (down) markTestedBit(c, 2); break;
@@ -857,6 +1181,7 @@ int main(int argc, char* argv[]) {
                         case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: c.btnR1 = down;     if (down) markTestedBit(c, 9); break;
                         case SDL_CONTROLLER_BUTTON_LEFTSTICK:     c.btnL3 = down;     if (down) markTestedBit(c, 10); break;
                         case SDL_CONTROLLER_BUTTON_RIGHTSTICK:    c.btnR3 = down;     if (down) markTestedBit(c, 11); break;
+                        case SDL_CONTROLLER_BUTTON_MISC1: c.btnBack = down; if (down) markTestedBit(c, 17); break;
                         case SDL_CONTROLLER_BUTTON_BACK:          c.btnSelect = down; if (down) markTestedBit(c, 12); break;
                         case SDL_CONTROLLER_BUTTON_START:         c.btnStart = down;  if (down) markTestedBit(c, 13); break;
                         case SDL_CONTROLLER_BUTTON_GUIDE:         c.btnHome = down;   if (down) markTestedBit(c, 14); break;
@@ -881,6 +1206,7 @@ int main(int argc, char* argv[]) {
                     }
                 }
             } else if (ev.type == SDL_KEYDOWN) {
+                if (ev.key.repeat && (ui.quickView == QuickView::Main || pending != Power::None)) continue;
                 Action act = Action::None;
                 switch (ev.key.keysym.sym) {
                     case SDLK_UP: case SDLK_w: act = Action::Up; break;
@@ -888,7 +1214,7 @@ int main(int argc, char* argv[]) {
                     case SDLK_LEFT: case SDLK_a: act = Action::Left; break;
                     case SDLK_RIGHT: case SDLK_d: act = Action::Right; break;
                     case SDLK_RETURN: case SDLK_SPACE: case SDLK_z: act = Action::Confirm; break;
-                    case SDLK_ESCAPE: case SDLK_BACKSPACE: act = Action::Back; break;
+                    case SDLK_AC_BACK: case SDLK_ESCAPE: case SDLK_BACKSPACE: act = Action::Back; break;
                     case SDLK_x: act = Action::X; break;
                     case SDLK_y: act = Action::Y; break;
                     case SDLK_q: act = Action::L1; break;
@@ -910,7 +1236,7 @@ int main(int argc, char* argv[]) {
                     case SDL_CONTROLLER_BUTTON_DPAD_LEFT: act = Action::Left; break;
                     case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: act = Action::Right; break;
                     case SDL_CONTROLLER_BUTTON_A: act = Action::Confirm; break;
-                    case SDL_CONTROLLER_BUTTON_B: act = Action::Back; break;
+                    case SDL_CONTROLLER_BUTTON_MISC1: case SDL_CONTROLLER_BUTTON_B: act = Action::Back; break;
                     case SDL_CONTROLLER_BUTTON_X: act = Action::X; break;
                     case SDL_CONTROLLER_BUTTON_Y: act = Action::Y; break;
                     case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: act = Action::L1; break;
@@ -921,6 +1247,19 @@ int main(int argc, char* argv[]) {
                     case SDL_CONTROLLER_BUTTON_START:
                     case SDL_CONTROLLER_BUTTON_GUIDE: act = Action::Start; break;
                     default: break;
+                }
+                const bool fixed = ev.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE ||
+                                   ev.cbutton.button == SDL_CONTROLLER_BUTTON_MISC1;
+                const auto pos = std::find(std::begin(bindings), std::end(bindings), act);
+                if (!fixed && pos != std::end(bindings)) {
+                    auto other = ui.buttons.find(char('0' + (pos - std::begin(bindings))));
+                    if (ui.quickView == QuickView::Remap && ui.listening) {
+                        auto map = ui.buttons;
+                        std::swap(map[ui.bindIndex], map.at(other));
+                        saveButtons(map);
+                        continue;
+                    }
+                    if (ui.quickView != QuickView::Remap) act = bindings[other];
                 }
                 handleAction(act);
             } else if (ev.type == SDL_CONTROLLERAXISMOTION) {
@@ -939,24 +1278,68 @@ int main(int argc, char* argv[]) {
 
         float targetIdx = static_cast<float>(ui.highlightedSystem);
         float diff = targetIdx - ui.carouselAnimIndex;
+        const float total = float(systems.size());
+        diff -= std::round(diff / total) * total;
         if (std::fabs(diff) > 0.005f) ui.carouselAnimIndex += diff * 0.22f;
         else ui.carouselAnimIndex = targetIdx;
 
+        if (SDL_GetTicks() - ui.introStart >= UIState::introMs) ui.introActive = false;
         renderer.render(ui, systems, romsBySystem, activeGames, hw);
 
-        static bool firstFrameDone = false;
-        uint32_t now = SDL_GetTicks();
-        if (!firstFrameDone) {
-            firstFrameDone = true;
-            hwCtl.poll(hw);
-            lastHwPoll = now;
-        } else if (now - lastHwPoll > 6000) {
-            hwCtl.poll(hw);
-            lastHwPoll = now;
+        using namespace std::chrono_literals;
+        const auto now = SDL_GetTicks();
+        if (pending != Power::None && now - requestedAt >= 5000) pending = Power::None;
+        if (scan.valid() && scan.wait_for(0ms) == std::future_status::ready) {
+            try {
+                auto result = scan.get();
+                if (scanAgain) { startScan(); continue; }
+                systems = std::move(result.systems);
+                romsBySystem = std::move(result.games);
+                ui.totalScannedRoms = result.count;
+                ui.demoModeActive = demo;
+                rebuildActiveGames();
+                std::string message = "Library: " + std::to_string(result.count) + " games";
+                if (scanner.state().options.internal)
+                    message += " / " + (ui.storageStatus = result.missing ? "Saved folder unavailable" :
+                        result.available ? "Extra games: " + std::to_string(result.internal) :
+                        result.mounted ? "No matching folders. Choose a folder below." : "No extra storage visible");
+                else ui.storageStatus.clear();
+                showToast(ui, message, 4200);
+            } catch (const std::exception& e) {
+                std::cerr << "Scan failed: " << e.what() << std::endl;
+                showToast(ui, "Scan failed - check storage");
+            }
         }
-        SDL_Delay(8);
+        if (scanAgain && !scan.valid()) startScan();
+        if (work.valid() && work.wait_for(0ms) == std::future_status::ready) {
+            importing = pollActive = false;
+            lastHwPoll = now;
+            try {
+                auto result = work.get();
+                result.hw.gamepadConnected = hw.gamepadConnected;
+                result.hw.amoledPureBlack = hw.amoledPureBlack;
+                hw = std::move(result.hw);
+                if (result.rescan) startScan();
+                if (!result.message.empty()) showToast(ui, result.message, 4200);
+            } catch (const std::exception& e) {
+                std::cerr << "Controller failed: " << e.what() << std::endl;
+                showToast(ui, "Hardware operation failed");
+            }
+            if (queued) {
+                auto next = std::move(queued);
+                queued = {};
+                submit(std::move(next), queuedImport);
+                queuedImport = false;
+            }
+        }
+        if (!work.valid() && now - lastHwPoll >= 6000) {
+            submit([](auto& ctl, auto& h) { ctl.poll(h); return ""; }, false, true);
+        }
+        if (!(renInfo.flags & SDL_RENDERER_PRESENTVSYNC)) SDL_Delay(8);
+
     }
 
+    view.reset();
     for (auto* c : controllers) SDL_GameControllerClose(c);
     SDL_DestroyRenderer(sdlRen);
     SDL_DestroyWindow(window);

@@ -1,0 +1,134 @@
+name: Scarab RP Nova candidate
+on:
+  pull_request:
+    branches: [next]
+    paths:
+      - '.github/workflows/scarab-candidate.yml'
+      - 'tools/*scarab*.sh'
+      - 'projects/ROCKNIX/packages/ui/scarab-ui/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inputs:
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/scarab-stability-2.0.1')
+    runs-on: ubuntu-24.04
+    outputs:
+      previous: ${{ steps.reuse.outputs.previous }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # The candidate uses a prebuilt kernel. Audit-only edits and the
+          # unpacked init source cannot change the prior binary inputs.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && -z "$BEFORE" ]]; then BEFORE=$(git rev-parse HEAD^); fi
+          [[ -n "$BEFORE" && "$(git rev-parse HEAD^)" == "$BEFORE" ]] || exit 0
+          if git diff --name-only "$BEFORE" HEAD | grep -Ev '^(tools/(audit-nova-candidate.sh|verify-nova-update.py|test-nova-update.py)|packages/sysutils/busybox/scripts/init|\.github/workflows/scarab-candidate.yml)$'; then
+            exit 0
+          fi
+          prev=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$BEFORE&status=success" --jq '.workflow_runs[] | select(.name=="Scarab RP Nova candidate") | .id' || true)
+          if [[ "$prev" =~ ^[0-9]+$ ]] && gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prev/artifacts" --jq '.artifacts[] | select(.expired==false) | .name' | grep -qx ScarabOS-Nova-update-test; then
+            echo "previous=$prev" >> "$GITHUB_OUTPUT"
+          fi
+  image:
+    needs: inputs
+    if: needs.inputs.outputs.previous == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SCARAB_CANDIDATE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify ROCKNIX SM8550 base
+        run: |
+          set -euo pipefail
+          WORK_DIR="$RUNNER_TEMP/scarab"
+          echo "WORK_DIR=$WORK_DIR" >> "$GITHUB_ENV"
+          echo "OUT_DIR=$GITHUB_WORKSPACE/dist" >> "$GITHUB_ENV"
+          mkdir -p "$WORK_DIR/base"
+          cd "$WORK_DIR/base"
+          base=ROCKNIX-SM8550.aarch64-20261202.img.gz
+          curl -fsSL --retry 3 https://api.github.com/repos/ROCKNIX/distribution/releases/tags/20261202 -o release.json
+          digest=$(jq -er --arg n "$base" '.assets[] | select(.name==$n) | .digest | select(startswith("sha256:"))' release.json)
+          curl -fLsS --retry 3 "https://github.com/ROCKNIX/distribution/releases/download/20261202/$base" -o "$base"
+          echo "${digest#sha256:}  $base" | sha256sum -c -
+          printf "%s  %s\n" "$digest" "$base" > base.txt
+          df -h .
+      - name: Install cross compiler and filesystem tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-aarch64-linux-gnu libsdl2-dev squashfs-tools mtools pigz zip zstd gdisk
+      - name: Build and verify candidate
+        run: bash tools/build-scarab-image.sh
+      - name: Check archive, embedded frontend and disk layout
+        run: |
+          set -euo pipefail
+          cd "$OUT_DIR"
+          sha256sum -c *.img.gz.sha256 *.tar.sha256
+          cat *.sha256
+          pigz -t *.img.gz
+          cmp <(pigz -dc *.img.gz) "$WORK_DIR"/extract/ScarabOS-*.img
+          sgdisk -v "$WORK_DIR"/extract/ScarabOS-*.img
+          cp "$WORK_DIR/base/base.txt" .
+          echo "${{ github.event.pull_request.head.sha || github.sha }}" > commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScarabOS-Nova-microSD
+          path: |
+            dist/*.img.gz
+            dist/*.img.gz.sha256
+            dist/base.txt
+            dist/commit.txt
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScarabOS-Nova-update-test
+          path: |
+            dist/*.tar
+            dist/*.tar.sha256
+            dist/base.txt
+            dist/commit.txt
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+  audit:
+    needs: [inputs, image]
+    if: always() && !cancelled() && needs.inputs.result == 'success' && (needs.image.result == 'success' || needs.inputs.outputs.previous != '')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check preflight rejection cases
+        run: python3 tools/test-nova-update.py -v
+      - uses: actions/download-artifact@v4
+        with:
+          name: ScarabOS-Nova-update-test
+          path: candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.inputs.outputs.previous || github.run_id }}
+      - name: Inspect actual packaged runtime
+        run: |
+          cat candidate/commit.txt candidate/*.sha256
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user squashfs-tools
+          bash tools/audit-nova-candidate.sh candidate/*.tar

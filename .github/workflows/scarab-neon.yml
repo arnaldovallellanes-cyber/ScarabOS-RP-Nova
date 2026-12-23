@@ -1,0 +1,59 @@
+name: Scarab ARM64 and boot artwork
+on:
+  push:
+    branches: ['fix/scarab-stability-2.0.1']
+  pull_request:
+    paths:
+      - 'projects/ROCKNIX/packages/ui/scarab-ui/**'
+      - 'projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab/**'
+      - 'tools/*scarab*.sh'
+      - '.github/workflows/scarab-neon.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      SRC: projects/ROCKNIX/packages/ui/scarab-ui/src
+      ART: projects/ROCKNIX/devices/SM8550/filesystem/usr/share/scarab
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev mtools dosfstools fonts-dejavu-core
+      - name: Verify boot override on a disposable FAT image
+        run: |
+          bash -n tools/build-scarab-image.sh
+          truncate -s 32M "$RUNNER_TEMP/boot.img"
+          mkfs.vfat "$RUNNER_TEMP/boot.img"
+          echo old > "$RUNNER_TEMP/old"
+          mcopy -i "$RUNNER_TEMP/boot.img" "$RUNNER_TEMP/old" ::oemsplash-1080.png
+          bash tools/install-scarab-splash.sh "$RUNNER_TEMP/boot.img" 0 "$ART/scarab-splash.png"
+          for file in oemsplash.png oemsplash-960.png oemsplash-1080.png; do
+            mcopy -i "$RUNNER_TEMP/boot.img" "::$file" - | cmp - "$ART/scarab-splash.png"
+          done
+      - name: Build native ARM64 and exercise SDL
+        run: |
+          test "$(uname -m)" = aarch64
+          mkdir -p "$SRC/assets"
+          cp "$ART"/scarab-*.png "$SRC/assets/"
+          bash "$SRC/tests/run.sh"
+          cmake -S "$SRC" -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j2
+          file build/scarab-ui | grep aarch64
+          mkdir -p preview/assets
+          cp build/scarab-ui preview/
+          cp "$ART"/scarab-*.png preview/assets/
+          cd "$SRC"
+          SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software "$GITHUB_WORKSPACE/build/scarab-ui" --demo --screenshot "$GITHUB_WORKSPACE/preview/home.bmp"
+      - name: Save test build and preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: scarab-ui-linux-arm64-test
+          path: preview/
+          if-no-files-found: error
+          retention-days: 7

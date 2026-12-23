@@ -25,6 +25,7 @@ public:
     std::string disconnectWifi(HardwareStatus& status);
 
     // Retroid Pocket Nova RGB Joystick Lights
+    static bool loadRgb(RgbState& target, const std::string& path);
     std::string applyRgb(HardwareStatus& status);
     std::string applyRgbPreset(HardwareStatus& status, int presetIdx);
 
@@ -59,3 +60,4 @@ private:
 };
 
 } // namespace scarab
+

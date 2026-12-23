@@ -2,7 +2,7 @@
 # Copyright (C) 2026-present ScarabOS (https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova)
 
 PKG_NAME="scarab-ui"
-PKG_VERSION="2.0.0"
+PKG_VERSION="2.0.1"
 PKG_LICENSE="GPL-3.0"
 PKG_SITE="https://github.com/arnaldovallellanes-cyber/Scarab"
 PKG_DEPENDS_TARGET="toolchain SDL2 noto-sans-cjk"

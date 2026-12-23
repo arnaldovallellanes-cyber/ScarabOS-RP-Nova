@@ -2,11 +2,14 @@
 #include "systems_catalog.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <sstream>
+#include <iostream>
+#include <iomanip>
 
 namespace fs = std::filesystem;
 
@@ -84,6 +87,11 @@ std::string makeRomId(const std::string& systemTag, const std::string& absPath) 
 RomScanner::RomScanner(std::string romsRoot, std::string stateFilePath)
     : romsRoot_(std::move(romsRoot)), stateFilePath_(std::move(stateFilePath)) {}
 
+bool LibraryOptions::validButtons(std::string map) {
+    std::sort(map.begin(), map.end());
+    return map == "0123456789";
+}
+
 void RomScanner::loadState() {
     state_ = PersistedState{};
     std::ifstream in(stateFilePath_);
@@ -98,7 +106,21 @@ void RomScanner::loadState() {
         std::string key = line.substr(0, eq);
         std::string val = line.substr(eq + 1);
 
-        if (key.rfind("fav:", 0) == 0 && val == "1") {
+        if (key == "buttons" && LibraryOptions::validButtons(val)) {
+            state_.options.buttons = val;
+        } else if (key == "fontPercent") {
+            state_.options.fontPercent = val == "120" ? 120 : val == "110" ? 110 : 100;
+        } else if (key.rfind("folder:", 0) == 0 && !val.empty()) {
+            state_.options.folders[key.substr(7)] = val;
+        } else if (key == "internalRoms") {
+            state_.options.internal = val == "1";
+        } else if (key.rfind("hide:", 0) == 0 && val == "1") {
+            state_.options.hidden.insert(key.substr(5));
+        } else if (key == "appearance") {
+            state_.pureBlack = val == "black";
+        } else if (key.rfind("fav:", 0) == 0 && val == "0") {
+            state_.unfavorited.insert(key.substr(4));
+        } else if (key.rfind("fav:", 0) == 0 && val == "1") {
             state_.favorites.insert(key.substr(4));
         } else if (key.rfind("plays:", 0) == 0) {
             try { state_.playCounts[key.substr(6)] = std::stoi(val); } catch (...) {}
@@ -110,15 +132,25 @@ void RomScanner::loadState() {
     }
 }
 
-void RomScanner::saveState() const {
+bool RomScanner::saveState() const {
+    const auto tmp = stateFilePath_ + ".tmp";
     try {
         fs::path p(stateFilePath_);
         if (p.has_parent_path()) {
             fs::create_directories(p.parent_path());
         }
-        std::ofstream out(stateFilePath_, std::ios::trunc);
-        if (!out.is_open()) return;
+        std::ofstream out;
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        out.open(tmp, std::ios::trunc);
         out << "# ScarabOS Persistent Library State\n";
+        for (const auto& pair : state_.options.folders)
+            out << "folder:" << pair.first << "=" << pair.second << "\n";
+        out << "buttons=" << state_.options.buttons << "\n";
+        out << "fontPercent=" << state_.options.fontPercent << "\n"
+            << "internalRoms=" << state_.options.internal << "\n";
+        for (const auto& id : state_.options.hidden) out << "hide:" << id << "=1\n";
+        out << "appearance=" << (state_.pureBlack ? "black" : "neon") << "\n";
+        for (const auto& id : state_.unfavorited) out << "fav:" << id << "=0\n";
         for (const auto& id : state_.favorites) {
             out << "fav:" << id << "=1\n";
         }
@@ -131,7 +163,14 @@ void RomScanner::saveState() const {
         for (const auto& [id, emu] : state_.gameEmulatorOverride) {
             out << "gameemu:" << id << "=" << emu << "\n";
         }
-    } catch (...) {
+        out.close();
+        fs::rename(tmp, stateFilePath_);
+        return true;
+    } catch (const std::exception& e) {
+        std::cerr << "Library save failed: " << e.what() << '\n';
+        std::error_code ec;
+        fs::remove(tmp, ec);
+        return false;
     }
 }
 
@@ -198,11 +237,126 @@ void RomScanner::parseGamelistXml(const std::string& systemDir,
     }
 }
 
+std::vector<GameSystem> RomScanner::visibleSystems(const LibraryOptions& options) {
+    std::vector<GameSystem> result;
+    for (auto sys : buildDefaultSystemsCatalog()) {
+        if (options.hidden.count(sys.tag)) continue;
+        auto& engines = sys.emulators;
+        engines.erase(std::remove_if(engines.begin(), engines.end(), [&](const auto& emu) {
+            return options.hidden.count(sys.tag + "/" + emu.id);
+        }), engines.end());
+        if (engines.empty()) continue;
+        sys.selectedEmulatorIdx = 0;
+        result.push_back(std::move(sys));
+    }
+    return result;
+}
+
+bool RomScanner::setOptions(const LibraryOptions& options) {
+    if (!LibraryOptions::validButtons(options.buttons) || visibleSystems(options).empty()) return false;
+    auto previous = state_.options;
+    state_.options = options;
+    if (saveState()) return true;
+    state_.options = previous;
+    return false;
+}
+
+namespace {
+using Paths = std::vector<fs::path>;
+
+Paths storageRoots() {
+    Paths roots;
+    auto add = [&](const fs::path& dir) {
+        std::error_code ec;
+        if (!dir.is_absolute() || !fs::is_directory(dir, ec)) return;
+        auto path = fs::canonical(dir, ec);
+        if (!ec && path != "/" && path != "/storage" && path != "/storage/roms" &&
+            std::find(roots.begin(), roots.end(), path) == roots.end()) roots.push_back(path);
+    };
+    if (auto overrideRoot = std::getenv("SCARAB_INTERNAL_ROOT")) add(overrideRoot);
+    else {
+        for (auto base : {"/storage/internal","/media/internal","/mnt/internal",
+                          "/storage/emulated/0","/sdcard","/mnt/android/media/0","/data/media/0"}) add(base);
+        std::ifstream mounts("/proc/self/mounts");
+        std::string line, device, path;
+        while (std::getline(mounts, line)) {
+            std::istringstream fields(line);
+            if (!(fields >> device >> path) || device.find("/dev/") != 0) continue;
+            if (path.find("/media/") && path.find("/mnt/") && path.find("/run/media/") &&
+                path.find("/storage/")) continue;
+            if (path.rfind("/storage/roms/",0)==0 || path.rfind("/storage/.",0)==0) continue;
+            for (size_t i=0; (i=path.find("\\040",i))!=std::string::npos; ++i) path.replace(i,4," ");
+            std::error_code ec;
+            if (fs::is_directory(path + "/media/0", ec)) add(path + "/media/0");
+            else add(path);
+        }
+    }
+    return roots;
+}
+
+bool accessibleFolder(const Paths& roots, const fs::path& path) {
+    std::error_code ec;
+    if (!path.is_absolute() || fs::canonical(path, ec) != path || ec) return false;
+    for (const auto& root : roots) {
+        auto rel = path.lexically_relative(root);
+        if (rel.empty() || rel == "." || *rel.begin() == "..") continue;
+        fs::directory_iterator check(path, ec);
+        return !ec;
+    }
+    return false;
+}
+
+Paths children(const fs::path& parent) {
+    Paths out;
+    std::error_code ec;
+    for (fs::directory_iterator it(parent,ec), end; !ec && it!=end; it.increment(ec)) {
+        auto name = it->path().filename().string();
+        if (name[0]=='.' || name.find_first_of("\r\n")!=std::string::npos || name=="Android") continue;
+        std::error_code err;
+        if (!it->is_symlink(err) && it->is_directory(err)) out.push_back(it->path());
+    }
+    std::sort(out.begin(),out.end());
+    return out;
+}
+}
+
+std::vector<std::string> RomScanner::sharedFolders(const std::string& parent) {
+    Paths roots = storageRoots();
+    std::error_code ec;
+    if (fs::is_directory("/storage/roms",ec)) roots.emplace_back("/storage/roms");
+    if (parent.empty()) return {roots.begin(),roots.end()};
+    if (std::find(roots.begin(),roots.end(),parent)==roots.end() && !accessibleFolder(roots,parent)) return {};
+    auto dirs = children(parent);
+    return {dirs.begin(),dirs.end()};
+}
+
 int RomScanner::scanAll(std::vector<GameSystem>& systems,
                         std::map<std::string, std::vector<RomEntry>>& outBySystem,
                         bool includeDemoWhenEmpty) {
     outBySystem.clear();
     int totalFound = 0;
+    internalCount = 0;
+    internalAvailable = false;
+    sharedMounted = folderMissing = false;
+    Paths bases, search;
+    if (state_.options.internal) {
+        bases = storageRoots();
+        sharedMounted = !bases.empty();
+        for (const auto& base : bases) {
+            search.push_back(base);
+            for (const auto& child : children(base)) {
+                auto name = toLower(child.filename().string());
+                if (name != "roms" && name != "games" && name != "emulation") continue;
+                search.push_back(child);
+                for (const auto& nested : children(child))
+                    if (toLower(nested.filename().string())=="roms") search.push_back(nested);
+            }
+        }
+        bases.emplace_back("/storage/roms");
+    }
+    std::map<std::string, Paths> byName;
+    for (auto& root : search)
+        for (auto& child : children(root)) byName[toLower(child.filename().string())].push_back(child);
 
     // Apply persisted per-system emulator overrides
     for (auto& sys : systems) {
@@ -219,17 +373,39 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
 
     for (const auto& sys : systems) {
         std::vector<RomEntry> entries;
-        fs::path sysDir = fs::path(romsRoot_) / sys.romFolder;
-
-        if (fs::exists(sysDir) && fs::is_directory(sysDir)) {
+        std::set<fs::path> seen;
+        std::set<std::string> internalPaths;
+        Paths roots{fs::path(romsRoot_) / sys.romFolder};
+        std::set<fs::path> files;
+        if (state_.options.internal && sys.tag != "ports") {
+            for (auto name : {toLower(sys.romFolder), toLower(sys.name)}) {
+                const auto& paths = byName[name];
+                roots.insert(roots.end(), paths.begin(), paths.end());
+            }
+            auto chosen = state_.options.folders.find(sys.tag);
+            if (chosen != state_.options.folders.end()) {
+                if (accessibleFolder(bases,chosen->second)) roots.emplace_back(chosen->second);
+                else folderMissing = true;
+            }
+        }
+        for (size_t source = 0; source < roots.size(); ++source) {
+            // Do not import executable Ports from additional storage.
+            if (source && sys.tag == "ports") continue;
+            auto sysDir = roots[source];
+            std::error_code err;
+            if (!fs::is_directory(sysDir, err) || (source && fs::is_symlink(sysDir, err))) continue;
+            auto canonical = fs::canonical(sysDir, err);
+            if (err || !seen.insert(canonical).second) continue;
+            if (source) internalAvailable = true;
             std::map<std::string, RomEntry> metaMap;
-            parseGamelistXml(sysDir.string(), sys.tag, metaMap);
+            if (!source) parseGamelistXml(sysDir.string(), sys.tag, metaMap);
 
             std::error_code ec;
-            for (const auto& dirEntry : fs::recursive_directory_iterator(
-                     sysDir, fs::directory_options::skip_permission_denied, ec)) {
-                if (ec) { ec.clear(); continue; }
-                if (!dirEntry.is_regular_file()) continue;
+            for (fs::recursive_directory_iterator it(sysDir, fs::directory_options::skip_permission_denied, ec), end;
+                 !ec && it != end; it.increment(ec)) {
+                const auto& dirEntry = *it;
+                if (source && dirEntry.is_symlink(err)) continue;
+                if (!dirEntry.is_regular_file(err)) continue;
 
                 const fs::path& p = dirEntry.path();
                 std::string fname = p.filename().string();
@@ -244,7 +420,7 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
 
                 std::string ext = toLower(p.extension().string());
                 bool allowed = std::find(sys.extensions.begin(), sys.extensions.end(), ext) != sys.extensions.end();
-                if (!allowed) continue;
+                if (!allowed || !files.insert(canonical / relStr).second) continue;
 
                 RomEntry rom;
                 auto metaIt = metaMap.find(relStr);
@@ -282,6 +458,7 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
                 }
 
                 if (state_.favorites.count(rom.id)) rom.isFavorite = true;
+                else if (state_.unfavorited.count(rom.id)) rom.isFavorite = false;
                 auto pcIt = state_.playCounts.find(rom.id);
                 if (pcIt != state_.playCounts.end()) rom.playCount += pcIt->second;
                 auto geIt = state_.gameEmulatorOverride.find(rom.id);
@@ -289,9 +466,32 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
 
                 entries.push_back(std::move(rom));
                 totalFound++;
+                if (source) internalPaths.insert(p.string());
             }
         }
 
+        // Hide only tracks actually referenced by a scanned CUE in this system.
+        std::set<fs::path> tracks;
+        for (const auto& entry : entries) {
+            fs::path cue(entry.absolutePath);
+            if (toLower(cue.extension().string()) != ".cue") continue;
+            std::ifstream in(cue);
+            std::string line, token, file;
+            while (std::getline(in, line)) {
+                std::istringstream row(line);
+                if (row >> token >> std::quoted(file) && toLower(token) == "file") {
+                    std::replace(file.begin(), file.end(), '\\', '/');
+                    tracks.insert((cue.parent_path() / file).lexically_normal());
+                }
+            }
+        }
+        auto end = std::remove_if(entries.begin(), entries.end(), [&](const auto& e) {
+            const fs::path path(e.absolutePath);
+            return toLower(path.extension().string()) == ".bin" && tracks.count(path.lexically_normal());
+        });
+        totalFound -= static_cast<int>(entries.end() - end);
+        entries.erase(end, entries.end());
+        for (const auto& e : entries) if (internalPaths.count(e.absolutePath)) ++internalCount;
         outBySystem[sys.tag] = std::move(entries);
     }
 
@@ -304,6 +504,7 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
         for (auto& d : demos) {
             if (hasPhysical.count(d.systemTag) == 0) {
                 if (state_.favorites.count(d.id)) d.isFavorite = true;
+                else if (state_.unfavorited.count(d.id)) d.isFavorite = false;
                 auto pcIt = state_.playCounts.find(d.id);
                 if (pcIt != state_.playCounts.end()) d.playCount += pcIt->second;
                 outBySystem[d.systemTag].push_back(d);
@@ -314,18 +515,32 @@ int RomScanner::scanAll(std::vector<GameSystem>& systems,
     return totalFound;
 }
 
-void RomScanner::toggleFavorite(const std::string& romId) {
-    if (state_.favorites.count(romId)) {
-        state_.favorites.erase(romId);
-    } else {
-        state_.favorites.insert(romId);
-    }
-    saveState();
+bool RomScanner::setPureBlack(bool value) {
+    const bool previous = state_.pureBlack;
+    state_.pureBlack = value;
+    if (saveState()) return true;
+    state_.pureBlack = previous;
+    return false;
 }
 
-void RomScanner::incrementPlayCount(const std::string& romId) {
-    state_.playCounts[romId]++;
-    saveState();
+bool RomScanner::setFavorite(const std::string& romId, bool value) {
+    const bool wasOn = state_.favorites.erase(romId);
+    const bool wasOff = state_.unfavorited.erase(romId);
+    (value ? state_.favorites : state_.unfavorited).insert(romId);
+    if (saveState()) return true;
+    state_.favorites.erase(romId);
+    state_.unfavorited.erase(romId);
+    if (wasOn) state_.favorites.insert(romId);
+    if (wasOff) state_.unfavorited.insert(romId);
+    return false;
+}
+
+bool RomScanner::incrementPlayCount(const std::string& romId) {
+    auto& count = state_.playCounts[romId];
+    ++count;
+    if (saveState()) return true;
+    --count;
+    return false;
 }
 
 void RomScanner::setSystemEmulatorOverride(const std::string& systemTag, const std::string& emuId) {
@@ -339,3 +554,4 @@ void RomScanner::setGameEmulatorOverride(const std::string& romId, const std::st
 }
 
 } // namespace scarab
+

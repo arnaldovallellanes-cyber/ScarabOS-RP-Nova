@@ -79,7 +79,10 @@ enum class QuickView {
     ControllerTest,
     RomImporter,
     EmulatorManager,
-    Updater
+    Updater,
+    LibraryOptions,
+    Folders,
+    Remap
 };
 
 enum class PowerProfile {
@@ -101,7 +104,9 @@ enum class RgbMode {
     Breathing,
     Rainbow,
     Battery,
-    Off
+    Off,
+    NeonFlow,
+    Count
 };
 
 struct WifiNetwork {
@@ -112,6 +117,7 @@ struct WifiNetwork {
 };
 
 struct NetworkState {
+    bool known = false;
     bool airplaneMode = false;
     bool wifiEnabled = true;
     bool bluetoothEnabled = true;
@@ -130,6 +136,13 @@ struct RgbState {
     int presetIndex = 0;
 };
 
+// Same 12-second triangle as scarab-hwctl, indexed by boot time in tenths.
+inline ColorRGB flowColor(uint64_t deciseconds, bool left) {
+    const int phase = int((deciseconds + (left ? 60 : 0)) % 120);
+    const int t = phase <= 60 ? phase : 120 - phase;
+    return {uint8_t(188 - 188 * t / 60), uint8_t(48 + 181 * t / 60), 255};
+}
+
 struct StickPoint {
     float x = 0.0f;
     float y = 0.0f;
@@ -140,6 +153,7 @@ struct ControllerLiveState {
     bool dpadUp = false, dpadDown = false, dpadLeft = false, dpadRight = false;
     bool btnA = false, btnB = false, btnX = false, btnY = false;
     bool btnL1 = false, btnR1 = false, btnL3 = false, btnR3 = false;
+    bool btnBack = false;
     bool btnSelect = false, btnStart = false, btnHome = false;
     bool btnM1 = false, btnM2 = false;
     float leftX = 0.0f, leftY = 0.0f;
@@ -155,7 +169,7 @@ struct ControllerLiveState {
 
 struct UpdateState {
     std::string status = "NOT CHECKED";
-    std::string currentVersion = "20261221";
+    std::string currentVersion = "Unknown";
     std::string latestTag;
     std::string releaseTitle;
     std::string publishedDate;
@@ -170,9 +184,9 @@ struct HardwareStatus {
     std::string deviceModel = "Retroid Pocket Nova";
     std::string socName = "QCS8550 | Adreno 740";
     std::string osVersion = "ScarabOS 2026.12";
-    int batteryPercent = 88;
+    int batteryPercent = -1;
     bool batteryCharging = false;
-    int tempCelsius = 39;
+    int tempCelsius = -1;
     int refreshHz = 120;
     int brightnessPercent = 85;
     int volumePercent = 75;
@@ -185,7 +199,7 @@ struct HardwareStatus {
     std::string lastImportSummary = "Insert USB drive or enable WebDrop";
     int rpNovaScale = 3; // 1x..4x (3x = 960p native 4:3)
     bool gamepadConnected = true;
-    bool amoledPureBlack = true;
+    bool amoledPureBlack = false;
 };
 
 struct LaunchResult {
@@ -194,3 +208,4 @@ struct LaunchResult {
 };
 
 } // namespace scarab
+

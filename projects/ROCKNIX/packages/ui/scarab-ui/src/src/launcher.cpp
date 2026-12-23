@@ -1,6 +1,7 @@
 #include "launcher.hpp"
 
 #include <cstdlib>
+#include <sys/wait.h>
 #include <filesystem>
 #include <sstream>
 
@@ -63,7 +64,11 @@ LaunchResult EmulatorLauncher::launch(const GameSystem& sys, const RomEntry& rom
     LaunchResult res;
     const EmulatorSpec& emu = resolveEmulator(sys, rom);
 
-    if (rom.isDemo || !fs::exists(rom.absolutePath)) {
+    std::error_code ec;
+    if (!rom.isDemo && !fs::is_regular_file(rom.absolutePath, ec)) {
+        return {false, "Game file missing or inaccessible"};
+    }
+    if (rom.isDemo) {
         res.ok = false;
         res.message = "Demo entry — place ROMs in /storage/roms/" + sys.romFolder +
                       " (Ready for " + emu.displayName + ")";
@@ -88,9 +93,10 @@ LaunchResult EmulatorLauncher::launch(const GameSystem& sys, const RomEntry& rom
         res.message = "Returned from " + emu.displayName;
     } else {
         res.ok = false;
-        res.message = emu.displayName + " exited with code " + std::to_string(rc);
+        res.message = emu.displayName + " exited with code " + std::to_string(rc != -1 && WIFEXITED(rc) ? WEXITSTATUS(rc) : rc);
     }
     return res;
 }
 
 } // namespace scarab
+

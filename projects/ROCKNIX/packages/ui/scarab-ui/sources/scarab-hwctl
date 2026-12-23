@@ -19,30 +19,121 @@ stop_rgb_daemon() {
   fi
 }
 
+# Only drive Nova stick LEDs. Avoid the generic wrapper which ignores failed writes.
+RGB_CLASS=/sys/class/leds
+RGB_PLATFORM=/sys/devices/platform
+rgb_error() {
+  printf '%s\n' "$*" > "$CFG_DIR/rgb.log"
+  return 1
+}
+
+# A kernel without multicolor groups can expose 24 separate HTR3212 channels.
+apply_split_rgb() {
+  local br="$1" rr="$2" rg="$3" rb="$4" lr="$5" lg="$6" lb="$7"
+  local side n color dir max channel i
+  local -a nodes=() values=()
+  for side in l r; do
+    for n in 1 2 3 4; do
+      for color in r g b; do
+        dir="$RGB_CLASS/$side:$color$n"
+        if [[ ! -w "$dir/brightness" || ! -r "$dir/max_brightness" ]]; then
+          rgb_error "Missing Nova LED $side:$color$n. Available: $(ls "$RGB_CLASS" 2>/dev/null | tr '\n' ' ')"
+          return 1
+        fi
+        read -r max < "$dir/max_brightness" || return 1
+        [[ $max =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+        case "$side$color" in
+          lr) channel=$lr ;; lg) channel=$lg ;; lb) channel=$lb ;;
+          rr) channel=$rr ;; rg) channel=$rg ;; rb) channel=$rb ;;
+        esac
+        nodes+=("$dir/brightness")
+        values+=("$(( (channel*br*max+32512)/65025 ))")
+      done
+    done
+  done
+  for i in "${!nodes[@]}"; do
+    echo "${values[i]}" > "${nodes[i]}" || { rgb_error "Write failed: ${nodes[i]}"; return 1; }
+  done
+}
+
 apply_raw_rgb() {
   local br="$1" rr="$2" rg="$3" rb="$4" lr="$5" lg="$6" lb="$7"
-  if [ -x "/usr/lib/autostart/quirks/devices/Retroid Pocket Nova/bin/analog_sticks_ledcontrol" ]; then
-    "/usr/lib/autostart/quirks/devices/Retroid Pocket Nova/bin/analog_sticks_ledcontrol" \
-      "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" </dev/null 2>/dev/null || true
-    return
-  fi
-  if [ -x /usr/bin/analog_sticks_ledcontrol ]; then
-    /usr/bin/analog_sticks_ledcontrol "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}" </dev/null 2>/dev/null || true
-    return
-  fi
-  local base="/sys/devices/platform"
-  for n in 1 2 3 4; do
-    [ -w "${base}/multi-ledl${n}/leds/rgb:l${n}/brightness" ] && echo "${br}" > "${base}/multi-ledl${n}/leds/rgb:l${n}/brightness" 2>/dev/null || true
-    [ -w "${base}/multi-ledl${n}/leds/rgb:l${n}/multi_intensity" ] && echo "${lb} ${lg} ${lr}" > "${base}/multi-ledl${n}/leds/rgb:l${n}/multi_intensity" 2>/dev/null || true
-    [ -w "${base}/multi-ledr${n}/leds/rgb:r${n}/brightness" ] && echo "${br}" > "${base}/multi-ledr${n}/leds/rgb:r${n}/brightness" 2>/dev/null || true
-    [ -w "${base}/multi-ledr${n}/leds/rgb:r${n}/multi_intensity" ] && echo "${rb} ${rg} ${rr}" > "${base}/multi-ledr${n}/leds/rgb:r${n}/multi_intensity" 2>/dev/null || true
+  local side n dir value order channel max r g b scaled i
+  local -a dirs=() values=() levels=()
+  for side in l r; do
+    if [[ $side == l ]]; then r=$lr; g=$lg; b=$lb; else r=$rr; g=$rg; b=$rb; fi
+    for n in 1 2 3 4; do
+      dir="$RGB_CLASS/rgb:$side$n"
+      if [[ ! -e $dir/multi_intensity ]]; then
+        dir="$RGB_PLATFORM/multi-led$side$n/leds/rgb:$side$n"
+      fi
+      if [[ ! -e $dir/multi_intensity ]]; then
+        local candidate
+        for candidate in "$RGB_PLATFORM/multi-led$side$n"/leds/* "$RGB_PLATFORM/multi-led$side$n".*/leds/*; do
+          [[ -e "$candidate/multi_intensity" ]] || continue
+          dir="$candidate"
+          break
+        done
+      fi
+      if [[ $side$n == l1 && ! -e $dir/multi_intensity ]]; then
+        apply_split_rgb "$@"
+        return $?
+      fi
+      if [[ ! -w $dir/brightness || ! -w $dir/multi_intensity ]]; then
+        rgb_error "Missing or inaccessible stick LED $side$n. LED names: $(ls "$RGB_CLASS" 2>/dev/null | tr '\n' ' ')"
+        return 1
+      fi
+      max=255
+      if [[ -r $dir/max_brightness ]]; then read -r max < "$dir/max_brightness" || return 1; fi
+      [[ $max =~ ^[1-9][0-9]{0,4}$ ]] || return 1
+      order="blue green red"
+      if [[ -r $dir/multi_index ]]; then read -r order < "$dir/multi_index" || return 1; fi
+      value=""
+      for channel in $order; do
+        case "$channel" in
+          red) scaled=$r ;; green) scaled=$g ;; blue) scaled=$b ;;
+          *) rgb_error "Unexpected channel order $order"; return 1 ;;
+        esac
+        value="${value:+$value }$(( (scaled*max+127)/255 ))"
+      done
+      [[ $value == *" "*" "* ]] || return 1
+      dirs+=("$dir")
+      levels+=("$(( (br*max+127)/255 ))")
+      values+=("$value")
+    done
   done
+  for i in "${!dirs[@]}"; do
+    dir="${dirs[i]}"
+    if ! echo "${values[i]}" > "$dir/multi_intensity" || ! echo "${levels[i]}" > "$dir/brightness"; then
+      rgb_error "Write failed: $dir"
+      return 1
+    fi
+    if [[ -r $dir/brightness ]]; then
+      read -r value < "$dir/brightness" || return 1
+      if [[ "$value" != "${levels[i]}" ]]; then
+        rgb_error "Brightness mismatch: $dir requested ${levels[i]} read $value"
+        return 1
+      fi
+    fi
+  done
+}
+
+# Phase comes from uptime so sleep and suspend do not accumulate drift.
+neon_frame() {
+  local br="$1" uptime="$2" whole fraction tick t u
+  whole="${uptime%.*}"
+  fraction="${uptime#*.}"
+  tick=$(( (10#$whole * 10 + 10#${fraction:0:1}) % 120 ))
+  t=$(( tick <= 60 ? tick : 120 - tick ))
+  u=$(( 60 - t ))
+  apply_raw_rgb "$br" "$((188 - 188*t/60))" "$((48 + 181*t/60))" 255 \
+                     "$((188 - 188*u/60))" "$((48 + 181*u/60))" 255
 }
 
 set_rocknix_led_mode() {
   local lmode="$1"
   if [ -f /etc/profile.d/001-functions ]; then
-    ( . /etc/profile.d/001-functions && set_setting led.color "${lmode}" ) </dev/null >/dev/null 2>&1 || true
+    ( set +u; . /etc/profile.d/001-functions && set_setting led.color "${lmode}" ) </dev/null >/dev/null 2>&1 || true
   fi
 }
 
@@ -52,18 +143,12 @@ set_rgb() {
   local rr="${3:-157}" rg="${4:-78}" rb="${5:-221}"
   local lr="${6:-$rr}" lg="${7:-$rg}" lb="${8:-$rb}"
 
+  case "$mode" in static|off|battery|breathing|rainbow|neon) ;; *) return 1 ;; esac
+  local channel
+  for channel in "$br" "$rr" "$rg" "$rb" "$lr" "$lg" "$lb"; do
+    [[ "$channel" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( channel <= 255 )) || return 1
+  done
   stop_rgb_daemon
-
-  cat > "${CFG_DIR}/rgb.conf" <<EOF
-RGB_MODE="${mode}"
-RGB_BRIGHTNESS="${br}"
-RGB_R="${rr}"
-RGB_G="${rg}"
-RGB_B="${rb}"
-RGB_LR="${lr}"
-RGB_LG="${lg}"
-RGB_LB="${lb}"
-EOF
 
   case "${mode}" in
     off)
@@ -81,9 +166,24 @@ EOF
       systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
       apply_raw_rgb "${br}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}"
       ;;
+    neon)
+      set_rocknix_led_mode rgb
+      systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
+      local uptime
+      read -r uptime _ < /proc/uptime || return 1
+      neon_frame "$br" "$uptime" || return 1
+      (
+        while sleep 0.1; do
+          read -r uptime _ < /proc/uptime || break
+          neon_frame "$br" "$uptime" || break
+        done
+      ) 9>&- </dev/null >/dev/null 2>&1 &
+      echo $! > "${RGB_DAEMON_PID}" || { kill "$!"; return 1; }
+      ;;
     breathing)
       set_rocknix_led_mode rgb
       systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
+      apply_raw_rgb "$br" "$rr" "$rg" "$rb" "$lr" "$lg" "$lb" || return 1
       (
         step=0
         while true; do
@@ -95,16 +195,17 @@ EOF
             cur=$(( br * (15 + (40 - phase) * 4) / 100 ))
           fi
           [ "${cur}" -gt 255 ] && cur=255
-          apply_raw_rgb "${cur}" "${rr}" "${rg}" "${rb}" "${lr}" "${lg}" "${lb}"
+          apply_raw_rgb "$cur" "$rr" "$rg" "$rb" "$lr" "$lg" "$lb" || break
           step=$(( step + 1 ))
           sleep 0.08
         done
-      ) </dev/null >/dev/null 2>&1 &
+      ) 9>&- </dev/null >/dev/null 2>&1 &
       echo $! > "${RGB_DAEMON_PID}"
       ;;
     rainbow)
       set_rocknix_led_mode rgb
       systemctl stop batteryledstatus.service </dev/null 2>/dev/null || true
+      apply_raw_rgb "$br" 255 0 0 255 0 0 || return 1
       (
         hue=0
         while true; do
@@ -120,20 +221,45 @@ EOF
             4) r=$f;  g=0;   b=255 ;;
             *) r=255; g=0;   b=$inv ;;
           esac
-          apply_raw_rgb "${br}" "${r}" "${g}" "${b}" "${r}" "${g}" "${b}"
+          apply_raw_rgb "$br" "$r" "$g" "$b" "$r" "$g" "$b" || break
           hue=$(( hue + 6 ))
           sleep 0.09
         done
-      ) >/dev/null 2>&1 &
+      ) 9>&- >/dev/null 2>&1 &
       echo $! > "${RGB_DAEMON_PID}"
       ;;
-  esac
+  esac || return 1
+  printf 'Accepted mode=%s brightness=%s\n' "$mode" "$br" > "$CFG_DIR/rgb.log" || true
+  if [[ $mode == static && -f /etc/profile.d/001-functions ]]; then
+    ( set +u; . /etc/profile.d/001-functions && set_setting analogsticks.led "$br $rr $rg $rb $lr $lg $lb" ) </dev/null >/dev/null 2>&1 || true
+  fi
+  local tmp="${CFG_DIR}/rgb.conf.$$"
+  cat > "$tmp" <<EOF || return 1
+RGB_MODE="${mode}"
+RGB_BRIGHTNESS="${br}"
+RGB_R="${rr}"
+RGB_G="${rg}"
+RGB_B="${rb}"
+RGB_LR="${lr}"
+RGB_LG="${lg}"
+RGB_LB="${lb}"
+EOF
+
+  mv -f "$tmp" "${CFG_DIR}/rgb.conf"
 }
 
 restore_rgb() {
   if [ -f "${CFG_DIR}/rgb.conf" ]; then
-    # shellcheck disable=SC1090
-    . "${CFG_DIR}/rgb.conf"
+    local key value RGB_MODE RGB_BRIGHTNESS RGB_R RGB_G RGB_B RGB_LR RGB_LG RGB_LB
+    while IFS='=' read -r key value; do
+      case "$key" in
+        RGB_MODE|RGB_BRIGHTNESS|RGB_R|RGB_G|RGB_B|RGB_LR|RGB_LG|RGB_LB)
+          value="${value#\"}"
+          printf -v "$key" '%s' "${value%\"}"
+          ;;
+      esac
+    done < "${CFG_DIR}/rgb.conf"
+    [[ -n "${RGB_MODE:-}" ]] || return 1
     set_rgb "${RGB_MODE:-static}" "${RGB_BRIGHTNESS:-180}" \
             "${RGB_R:-157}" "${RGB_G:-78}" "${RGB_B:-221}" \
             "${RGB_LR:-157}" "${RGB_LG:-78}" "${RGB_LB:-221}"
@@ -365,7 +491,7 @@ roms_cmd() {
   case "${action}" in
     init-dirs)
       for dir in switch wiiu ps3 ps2 gamecube wii xbox 3ds psvita psp dreamcast saturn n64 nds psx snes gba genesis nes gbc pcengine arcade neogeo ports bios bios/switch; do
-        mkdir -p "/storage/roms/${dir}" 2>/dev/null || true
+        mkdir -p "/storage/roms/${dir}" 2>/dev/null || return 1
       done
       echo "ROM directories initialized"
       ;;
@@ -526,7 +652,7 @@ update_cmd() {
   if [ -z "${cur_ver}" ] && [ -f /etc/os-release ]; then
     cur_ver=$(grep -E '^OS_VERSION=' /etc/os-release | cut -d'"' -f2 | head -n1 || true)
   fi
-  [ -z "${cur_ver}" ] && cur_ver="20261221"
+
 
   case "${action}" in
     check)
@@ -538,62 +664,44 @@ update_cmd() {
         return
       fi
       SCARAB_JSON="${json}" python3 - "${cur_ver}" <<'PYEOF'
-import json, os, sys
+import datetime, json, os, re, sys
+
+def version(value):
+    match = re.fullmatch(r"v([0-9]{8})(?:\.([1-9]\d{0,3}))?-rpnova|([0-9]{8})", value)
+    if not match:
+        raise ValueError("unknown build")
+    return datetime.datetime.strptime(match[1] or match[3], "%Y%m%d").date(), int(match[2] or 0)
+
 cur = sys.argv[1].strip()
 try:
-    d = json.loads(os.environ.get("SCARAB_JSON", ""))
-except Exception:
-    print("STATUS=ERROR")
-    sys.exit(0)
-tag = d.get("tag_name", "").strip()
-name = d.get("name", tag).strip()
-pub = d.get("published_at", "")[:10]
-img_url, img_name, img_mb = "", "", 0
-img_assets = [a for a in d.get("assets", []) if a.get("name", "").endswith(".img.gz")]
-chosen = None
-for a in img_assets:
-    if tag and tag in a.get("name", ""):
-        chosen = a
-        break
-if not chosen and img_assets:
-    # Fallback: sort by updated_at/name descending so newest version wins
-    chosen = sorted(img_assets, key=lambda x: (x.get("updated_at", ""), x.get("name", "")), reverse=True)[0]
-if chosen:
-    img_url = chosen.get("browser_download_url", "")
-    img_name = chosen.get("name", "")
-    img_mb = int(chosen.get("size", 0) / (1024 * 1024))
-# Compare exact tag if cur starts with 'v', else check if cur matches the date portion of tag
-if cur.startswith("v"):
-    avail = "1" if (tag and tag != cur) else "0"
-else:
-    avail = "1" if (tag and (tag != f"v{cur}-rpnova")) else "0"
-print("STATUS=OK")
-print(f"CURRENT={cur}")
-print(f"LATEST={tag}")
-print(f"TITLE={name}")
-print(f"DATE={pub}")
-print(f"AVAILABLE={avail}")
-print(f"ASSET_NAME={img_name}")
-print(f"ASSET_MB={img_mb}")
-print(f"ASSET_URL={img_url}")
+    data = json.loads(os.environ["SCARAB_JSON"])
+    tag = data["tag_name"]
+    if not re.fullmatch(r"v[0-9]{8}(?:\.[1-9]\d{0,3})?-rpnova", tag) or data.get("draft") or data.get("prerelease"):
+        raise ValueError("unsupported release")
+    newer = version(tag) > version(cur)
+    names = {prefix + "SM8550-RPNova.aarch64-" + stamp + ".img.gz"
+             for prefix in ("ScarabOS-", "ScarabOS-ROCKNIX-")
+             for stamp in (tag, tag[1:-7])}
+    assets = {a["name"]: a for a in data["assets"] if a.get("size", 0) > 0}
+    images = sorted(n for n in names if n in assets and n + ".sha256" in assets)
+    if newer and len(images) != 1:
+        print("STATUS=NO_COMPATIBLE_IMAGE")
+        sys.exit(0)
+    print("STATUS=OK")
+    print("CURRENT=" + cur)
+    print("LATEST=" + tag)
+    print("AVAILABLE=" + str(int(newer)))
+    if newer:
+        print("ASSET_NAME=" + images[0])
+        print("ASSET_MB=" + str(int(assets[images[0]]["size"] / 1048576)))
+except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+    print("STATUS=INVALID_RELEASE")
 PYEOF
       ;;
     download)
-      local url="${2:-}"
-      local fname="${3:-ScarabOS-update.img.gz}"
-      if [ -z "${url}" ]; then
-        echo "NO_URL"
-        exit 1
-      fi
-      mkdir -p /storage/.update
-      if curl -fL --max-time 900 "${url}" -o "/storage/.update/${fname}"; then
-        sync
-        echo "STAGED=/storage/.update/${fname}"
-      else
-        rm -f "/storage/.update/${fname}"
-        echo "DOWNLOAD_FAILED"
-        exit 1
-      fi
+      # The published GPT disk image is for external flashing only.
+      echo "DISABLED_FULL_DISK_IMAGE"
+      return 1
       ;;
   esac
 }
@@ -605,8 +713,13 @@ case "${CMD}" in
   brightness) set_brightness "${SUB}" ;;
   volume)     set_volume "${SUB}" ;;
   rgb)
+    # Serialize delayed boot restore and interactive writes.
+    if command -v flock >/dev/null; then
+      exec 9>/run/scarab-rgb.lock
+      flock -w 2 9 2>/dev/null || flock -n 9 || { rgb_error "Lock failed"; exit 1; }
+    fi
     if [ "${SUB}" = "restore" ]; then
-      restore_rgb
+      restore_rgb || { sleep 0.5; restore_rgb; }
     else
       shift
       set_rgb "$@"
