@@ -1,14 +1,14 @@
 name: Publish verified Nova 20261223
 on:
-  push:
-    branches: [release/nova-20261223-ota]
+  pull_request:
+    branches: [fix/scarab-stability-2.0.1]
 permissions:
   actions: read
   contents: write
 concurrency: scarab-release-nova
 jobs:
   publish:
-    if: github.repository == 'arnaldovallellanes-cyber/ScarabOS-RP-Nova'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/nova-20261223-ota' && github.repository == 'arnaldovallellanes-cyber/ScarabOS-RP-Nova'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
