@@ -27,7 +27,17 @@ struct UIState {
     int romImpIndex = 0;
     int emuMgrIndex = 0;
     int updaterIndex = 0;
+    int folderIndex = 0;
+    std::vector<std::string> folders, trail;
+    std::string folderSystem, chosenFolder, storageStatus;
     int optionIndex = 0;
+    int bindIndex = 0;
+    bool listening = false;
+    std::string buttons = "0123456789";
+    std::string keyName(int action) const {
+        static const char* names[] = {"A","B","X","Y","L1","R1","L3","R3","SELECT","START"};
+        return names[buttons.at(action) - '0'];
+    }
     struct OptionRow { std::string key, label, value; bool engine = false; };
     std::vector<OptionRow> options;
 

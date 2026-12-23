@@ -9,8 +9,12 @@
 namespace scarab {
 
 struct LibraryOptions {
+    // Each action holds one physical input. A permutation keeps every action reachable.
+    std::string buttons = "0123456789";
+    static bool validButtons(std::string map);
     int fontPercent = 100;
     bool internal = false;
+    std::map<std::string, std::string> folders;
     std::set<std::string> hidden;
 };
 
@@ -38,6 +42,9 @@ public:
 
     bool setOptions(const LibraryOptions& options);
     static std::vector<GameSystem> visibleSystems(const LibraryOptions& options);
+    static std::vector<std::string> sharedFolders(const std::string& parent = {});
+    bool sharedMounted = false;
+    bool folderMissing = false;
     int internalCount = 0;
     bool internalAvailable = false;
     bool setPureBlack(bool value);

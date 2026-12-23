@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 verifier = runpy.run_path(str(Path(__file__).with_name("verify-nova-update.py")))
-TAG = "v20261223.2-rpnova"
+TAG = "v20261223.3-rpnova"
 NAME = "ScarabOS-ROCKNIX-SM8550-RPNova.aarch64-" + TAG + ".tar"
 URL = "https://github.com/arnaldovallellanes-cyber/ScarabOS-RP-Nova/releases/download/" + TAG + "/" + NAME
 

@@ -13,6 +13,8 @@ int main() {
     char tmp[] = "/tmp/scarab-ui-XXXXXX";
     if (!mkdtemp(tmp)) return 1;
     fs::path root(tmp);
+    fs::create_directories(root / "internal/My Collection");
+    setenv("SCARAB_INTERNAL_ROOT", (root / "internal").c_str(), 1);
     fs::create_directory(root / "ports");
     std::ofstream(root / "ports/test.sh") << "exit 7\n";
     auto state = (root / "state.ini").string();
@@ -45,14 +47,36 @@ int main() {
         press(SDLK_RETURN);
         for (int i = 0; i < 3; ++i) press(SDLK_DOWN);
         press(SDLK_RETURN);
+        press(SDLK_x); // choose a custom Switch folder
+        press(SDLK_DOWN);
+        press(SDLK_RETURN); // shared storage
+        press(SDLK_DOWN);
+        press(SDLK_RETURN); // My Collection
+        press(SDLK_RETURN); // use this folder
         press(SDLK_AC_BACK);
         SDL_Delay(350);
+        auto pad = [](unsigned char button) {
+            SDL_Event ev{};
+            ev.type = SDL_CONTROLLERBUTTONDOWN;
+            ev.cbutton.button = button;
+            SDL_PushEvent(&ev);
+            SDL_Delay(100);
+        };
+        for (int i=0;i<4;++i) press(SDLK_DOWN);
+        press(SDLK_RETURN);
+        pad(SDL_CONTROLLER_BUTTON_A);
+        pad(SDL_CONTROLLER_BUTTON_B);
+        pad(SDL_CONTROLLER_BUTTON_B); // factory back inside remapping
+        pad(SDL_CONTROLLER_BUTTON_A); // mapped Back closes menu
+        pad(SDL_CONTROLLER_BUTTON_B); // mapped Confirm opens list
         press(SDLK_F10);
     });
     int rc = scarab_main(6, argv);
     input.join();
     std::ifstream file(state);
     std::string saved((std::istreambuf_iterator<char>(file)), {});
+    assert(saved.find("folder:switch=" + (root/"internal/My Collection").string() + "\n") != std::string::npos);
+    assert(saved.find("buttons=1023456789\n") != std::string::npos);
     assert(rc == 0 && saved.find("fav:ports_") != std::string::npos);
     assert(saved.find("=0\n") != std::string::npos);
     assert(saved.find("appearance=black") != std::string::npos);

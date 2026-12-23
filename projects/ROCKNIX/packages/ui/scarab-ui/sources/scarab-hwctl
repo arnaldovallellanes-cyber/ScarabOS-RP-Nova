@@ -716,7 +716,7 @@ case "${CMD}" in
     # Serialize delayed boot restore and interactive writes.
     if command -v flock >/dev/null; then
       exec 9>/run/scarab-rgb.lock
-      flock -w 2 9 || exit 1
+      flock -w 2 9 2>/dev/null || flock -n 9 || { rgb_error "Lock failed"; exit 1; }
     fi
     if [ "${SUB}" = "restore" ]; then
       restore_rgb || { sleep 0.5; restore_rgb; }

@@ -80,7 +80,9 @@ enum class QuickView {
     RomImporter,
     EmulatorManager,
     Updater,
-    LibraryOptions
+    LibraryOptions,
+    Folders,
+    Remap
 };
 
 enum class PowerProfile {

@@ -640,12 +640,12 @@ void ScarabRenderer::drawCarouselScreen(const UIState& ui,
     fillRect(0, h_ - 62, w_, 62, {8, 8, 10}, 245);
     fillRect(0, h_ - 62, w_, 1, kBorderDim, 160);
     int fx = 30;
-    drawFooterHint(fx, h_ - 44, "A", "OPEN", kCyberCyan);
-    drawFooterHint(fx, h_ - 44, "L1/R1", "JUMP", kNeonPurple);
-    drawFooterHint(fx, h_ - 44, "SELECT", "EMULATOR", kCyberCyan);
-    drawFooterHint(fx, h_ - 44, "X", "RESCAN", kNeonPurple);
-    drawFooterHint(fx, h_ - 44, "R3", neon ? "PURE BLACK" : "NEON FLOW", kCyberCyan);
-    drawFooterHint(fx, h_ - 44, "START", "SETTINGS", kNeonPurple);
+    drawFooterHint(fx, h_ - 44, ui.keyName(0), "OPEN", kCyberCyan);
+    drawFooterHint(fx, h_ - 44, ui.keyName(4) + "/" + ui.keyName(5), "JUMP", kNeonPurple);
+    drawFooterHint(fx, h_ - 44, ui.keyName(8), "EMULATOR", kCyberCyan);
+    drawFooterHint(fx, h_ - 44, ui.keyName(2), "RESCAN", kNeonPurple);
+    drawFooterHint(fx, h_ - 44, ui.keyName(7), neon ? "PURE BLACK" : "NEON FLOW", kCyberCyan);
+    drawFooterHint(fx, h_ - 44, ui.keyName(9), "SETTINGS", kNeonPurple);
 }
 
 void ScarabRenderer::drawGameListScreen(const UIState& ui,
@@ -755,18 +755,18 @@ void ScarabRenderer::drawGameListScreen(const UIState& ui,
         int btnY = py + ph - 74;
         fillRect(ix, btnY, iw, 52, sys.signatureColor, 245);
         drawBorder(ix, btnY, iw, 52, 2, kWhite, 90);
-        drawTextCentered(fontBody_.get(), "RUN SECTOR GAME  (A)", ix + iw / 2, btnY + 14, kWhite, 255);
+        drawTextCentered(fontBody_.get(), "LAUNCH GAME  (" + ui.keyName(0) + ")", ix + iw / 2, btnY + 14, kWhite, 255);
     }
 
     fillRect(0, h_ - 62, w_, 62, {8, 8, 10}, 245);
     fillRect(0, h_ - 62, w_, 1, kBorderDim, 160);
     int fx = 30;
-    drawFooterHint(fx, h_ - 44, "A", "LAUNCH", sys.signatureColor);
-    drawFooterHint(fx, h_ - 44, "B", "CONSOLES", sys.signatureColor);
-    drawFooterHint(fx, h_ - 44, "Y", "FAVORITE", sys.signatureColor);
-    drawFooterHint(fx, h_ - 44, "L3/L", "SORT", sys.signatureColor);
-    drawFooterHint(fx, h_ - 44, "SELECT", "EMU CORE", sys.signatureColor);
-    drawFooterHint(fx, h_ - 44, "START/M1", "SCARAB MENU", sys.signatureColor);
+    drawFooterHint(fx, h_ - 44, ui.keyName(0), "LAUNCH", sys.signatureColor);
+    drawFooterHint(fx, h_ - 44, ui.keyName(1), "CONSOLES", sys.signatureColor);
+    drawFooterHint(fx, h_ - 44, ui.keyName(3), "FAVORITE", sys.signatureColor);
+    drawFooterHint(fx, h_ - 44, ui.keyName(6), "SORT", sys.signatureColor);
+    drawFooterHint(fx, h_ - 44, ui.keyName(8), "EMU CORE", sys.signatureColor);
+    drawFooterHint(fx, h_ - 44, ui.keyName(9), "SCARAB MENU", sys.signatureColor);
 }
 
 void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, const HardwareStatus& hw) {
@@ -799,6 +799,7 @@ void ScarabRenderer::drawQuickMenu(const UIState& ui, const GameSystem& sys, con
         {"Network, Wi-Fi & Airplane Mode", netSummary},
         {"RGB Joystick Lights Studio", rgbSummary},
         {"Controller Validator & Rumble Test", "TEST STICKS / BUTTONS >"},
+        {"Button Remapping", "SCARABOS CONTROLS >"},
         {"SM8550 Power Profile", HardwareController::powerProfileName(hw.powerProfile)},
         {"AMOLED Refresh Rate", std::to_string(hw.refreshHz) + " Hz (1280x960 4:3)"},
         {"Active Cooling Fan", HardwareController::fanProfileName(hw.fanProfile)},
@@ -1066,7 +1067,7 @@ void ScarabRenderer::drawRgbLightsModal(const UIState& ui, const HardwareStatus&
         iy += rowH + 6;
     }
 
-    drawTextCentered(fontSmall_.get(), "Left / Right: Adjust    X: Save red / blue test    A: Apply    B: Back",
+    drawTextCentered(fontSmall_.get(), "Left / Right: Adjust    " + ui.keyName(2) + ": Red / blue test    " + ui.keyName(0) + ": Apply    " + ui.keyName(1) + ": Back",
                      w_ / 2, my + mh - 32, kTextDim, 220);
 }
 
@@ -1393,6 +1394,66 @@ void ScarabRenderer::render(const UIState& ui,
 
     if (!systems.empty()) {
         switch (ui.quickView) {
+            case QuickView::Remap: {
+                static const char* actions[] = {
+                    "Confirm / Launch", "Back", "Scan / RGB test", "Favorite",
+                    "Previous page", "Next page", "Sort", "Theme", "Change emulator",
+                    "Quick menu", "Restore defaults"
+                };
+                fillRect(0, 0, w_, h_, kPitchBlack, 215);
+                int x = (w_ - 860) / 2, y = (h_ - 806) / 2;
+                fillRect(x,y,860,806,kSurface);
+                drawBorder(x,y,860,806,2,kCyberCyan);
+                drawScarabLogo(x+25,y+21,60);
+                drawText(fontTitle_.get(), "BUTTON REMAPPING", x+104, y+22,kWhite);
+                drawText(fontSmall_.get(), "ScarabOS menus only   /   Games keep their own controls",x+104,y+62,kCyberCyan);
+                for (int i=0; i<11; ++i) {
+                    int top = y+108+i*54;
+                    bool selected = ui.bindIndex == i;
+                    auto color = i==10 ? kGoldStar : kCyberCyan;
+                    fillRect(x+28,top,804,48, selected ? kSurfaceAlt : kPitchBlack);
+                    if (selected) drawBorder(x+28,top,804,48,2,ui.listening ? kMagenta : color);
+                    drawText(fontBody_.get(),actions[i],x+50,top+11,selected ? kWhite : kTextDim);
+                    auto value = i == 10 ? std::string("RESET") :
+                                 selected && ui.listening ? std::string("PRESS A BUTTON") : ui.keyName(i);
+                    drawText(fontBody_.get(),value,x+808-measureText(fontBody_.get(),value),top+11,color);
+                }
+                drawText(fontSmall_.get(), ui.listening ? "Press a new button to swap. Home or Esc cancels." :
+                         "On this screen: physical A selects, B returns. Changes save automatically.",
+                         x+36,y+717,kWhite);
+                drawText(fontSmall_.get(), "D-pad, Home and dedicated Back stay fixed.",x+36,y+755,kCyberCyan);
+                break;
+            }
+            case QuickView::Folders: {
+                fillRect(0,0,w_,h_,kPitchBlack,215);
+                int x=(w_-920)/2, y=(h_-814)/2;
+                fillRect(x,y,920,814,{12,14,20},255);
+                drawBorder(x,y,920,814,2,kCyberCyan,255);
+                drawScarabLogo(x+26,y+20,60);
+                drawText(fontTitle_.get(),"ROM FOLDER  /  "+ui.folderSystem,x+108,y+22,kWhite);
+                drawTextClipped(fontSmall_.get(),ui.trail.empty() ? "Mounted storage only" : ui.trail.back(),
+                                x+108,y+66,780,kCyberCyan);
+                int count=int(ui.folders.size())+1;
+                int start=std::clamp(ui.folderIndex-5,0,std::max(0,count-10));
+                for (int i=start; i<std::min(count,start+10); ++i) {
+                    int top=y+110+(i-start)*56;
+                    bool active=i==ui.folderIndex;
+                    std::string label=ui.trail.empty() ? (ui.chosenFolder.empty() ? "Return to library" :
+                        "Remove saved folder from scan") : ui.trail.size()==1 ? "Open a subfolder below" : "Use this folder";
+                    if (i) {
+                        label=ui.folders[i-1];
+                        if (!ui.trail.empty()) label=label.substr(label.rfind('/')+1);
+                    }
+                    fillRect(x+26,top,868,50,active?kSurfaceAlt:kSurface,255);
+                    if (active) drawBorder(x+26,top,868,50,2,kCyberCyan);
+                    drawTextClipped(fontBody_.get(),label,x+46,top+12,820,i?kWhite:kCyberCyan);
+                }
+                drawTextClipped(fontSmall_.get(),ui.chosenFolder.empty() ? "Only readable folders appear. Android storage may be unavailable." :
+                    "Saved: "+ui.chosenFolder,x+36,y+686,850,kTextDim);
+                drawTextClipped(fontSmall_.get(),ui.keyName(0)+"  Select     "+ui.keyName(1)+"  Back     "+
+                    ui.keyName(4)+" / "+ui.keyName(5)+"  Page",x+36,y+748,850,kCyberCyan);
+                break;
+            }
             case QuickView::LibraryOptions: {
                 fillRect(0, 0, w_, h_, kPitchBlack, 215);
                 const int x = (w_ - 920) / 2, y = (h_ - 814) / 2;
@@ -1400,7 +1461,7 @@ void ScarabRenderer::render(const UIState& ui,
                 drawBorder(x, y, 920, 814, 2, kCyberCyan, 255);
                 drawScarabLogo(x + 26, y + 20, 60);
                 drawText(fontTitle_.get(), "LIBRARY  /  TEXT SIZE", x + 108, y + 22, kWhite);
-                drawText(fontSmall_.get(), "A  Change     L1 / R1  Page     B  Close and apply", x + 108, y + 62, kCyberCyan);
+                drawText(fontSmall_.get(), ui.keyName(0)+"  Change    "+ui.keyName(2)+"  ROM folder on system row    "+ui.keyName(1)+"  Apply", x + 108, y + 62, kCyberCyan);
                 int count = static_cast<int>(ui.options.size());
                 int start = std::clamp(ui.optionIndex - 5, 0, std::max(0, count - 11));
                 for (int i = start; i < std::min(start + 11, count); ++i) {
@@ -1418,8 +1479,8 @@ void ScarabRenderer::render(const UIState& ui,
                              top + 15, row.value == "HIDDEN" || row.value == "SYSTEM OFF" ? kTextDim : accent);
                 }
                 std::string hint = ui.optionIndex == 0 ? "Left / Right   100%   110%   120%" :
-                    ui.optionIndex <= 2 ? "Mounted shared folders only   /   ROMs/<system>   /   No files copied" :
-                    "Hidden systems and emulators can be restored here. Games stay on disk.";
+                    ui.optionIndex <= 2 && !ui.storageStatus.empty() ? ui.storageStatus :
+                    ui.keyName(4)+" / "+ui.keyName(5)+"  Page     "+ui.keyName(2)+"  Choose extra folder for a console";
                 drawTextClipped(fontSmall_.get(), hint, x + 36, y + 748, 729, kTextDim);
                 drawText(fontSmall_.get(), std::to_string(ui.optionIndex + 1) + " / " + std::to_string(count),
                          x + 793, y + 748, kCyberCyan);

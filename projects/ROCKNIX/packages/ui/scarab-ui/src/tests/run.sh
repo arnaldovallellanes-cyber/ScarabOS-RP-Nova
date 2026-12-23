@@ -18,7 +18,7 @@ done
 "${cxx[@]}" tests/ui_events.cpp "$build/main.o" "${objects[@]}" "${libs[@]}" -o "$build/events"
 timeout 20 "$build/events"
 "${cxx[@]}" src/main.cpp "${objects[@]}" "${libs[@]}" -o "$build/ui"
-for screen in home gamelist quickmenu network controls updater emulators roms rgb library; do
+for screen in home gamelist quickmenu network controls updater emulators roms rgb library remap folders; do
     "$build/ui" --demo --roms-dir "$build/roms" --state-file "$build/state" --screen "$screen" --screenshot "$build/$screen.bmp"
     test -s "$build/$screen.bmp"
 done

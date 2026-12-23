@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <fstream>
 #include <string>
 #include <vector>
 #include <chrono>
@@ -169,13 +170,14 @@ int main(int argc, char* argv[]) {
         ui.carouselAnimIndex = static_cast<float>(ui.highlightedSystem);
     };
     focusSystem("ps2");
+    ui.buttons = scanner.state().options.buttons;
     bool libraryDirty = false;
     auto refreshOptions = [&]() {
         const auto& pref = scanner.state().options;
         ui.options = {
             {"font", "Text size", std::to_string(pref.fontPercent) + "%"},
-            {"internal", "Scan internal ROM folders", pref.internal ? "ON" : "OFF"},
-            {"rescan", "Scan now", pref.internal ? "SD + INTERNAL" : "MICROSD"},
+            {"internal", "Scan extra ROM folders", pref.internal ? "ON" : "OFF"},
+            {"rescan", "Scan now", pref.internal ? "SD + EXTRA" : "MICROSD"},
             {"reset", "Show all systems and emulators", "RESTORE"}
         };
         for (const auto& sys : buildDefaultSystemsCatalog()) {
@@ -203,7 +205,12 @@ int main(int argc, char* argv[]) {
         hwCtl.poll(hw);
     }
 
-    if (startScreen == "library") ui.quickView = QuickView::LibraryOptions;
+    if (startScreen == "folders") {
+        ui.quickView = QuickView::Folders;
+        ui.folderSystem = systems[ui.highlightedSystem].tag;
+        ui.folders = RomScanner::sharedFolders();
+    } else if (startScreen == "remap") ui.quickView = QuickView::Remap;
+    else if (startScreen == "library") ui.quickView = QuickView::LibraryOptions;
     else if (startScreen == "gamelist") {
         ui.screen = ScreenMode::GameList;
     } else if (startScreen == "quickmenu") {
@@ -280,7 +287,7 @@ int main(int argc, char* argv[]) {
         decltype(romsBySystem) games;
         int count = 0;
         int internal = 0;
-        bool available = false;
+        bool available = false, mounted = false, missing = false;
     };
     std::future<Library> scan;
     bool scanAgain = false;
@@ -296,6 +303,8 @@ int main(int argc, char* argv[]) {
             result.count = scanner.scanAll(result.systems, result.games, demo);
             result.internal = scanner.internalCount;
             result.available = scanner.internalAvailable;
+            result.mounted = scanner.sharedMounted;
+            result.missing = scanner.folderMissing;
             return result;
         });
     };
@@ -440,6 +449,31 @@ int main(int argc, char* argv[]) {
         hw.amoledPureBlack = scanner.state().pureBlack;
         showToast(ui, hw.amoledPureBlack ? "Pure Black" : "Neon Flow");
     };
+    const Action bindings[] = {Action::Confirm, Action::Back, Action::X, Action::Y, Action::L1,
+                               Action::R1, Action::L3, Action::R3, Action::Select, Action::Start};
+    auto saveButtons = [&](const std::string& map) {
+        auto prefs = scanner.state().options;
+        prefs.buttons = map;
+        ui.listening = false;
+        if (!scanner.setOptions(prefs)) { showToast(ui, "Cannot save controls"); return; }
+        ui.buttons = map;
+        showToast(ui, "ScarabOS controls saved");
+    };
+    auto rgbFailure = []() -> std::string {
+        std::ifstream log("/storage/.config/scarab/rgb.log");
+        std::string line;
+        std::getline(log,line);
+        if (line.find("Missing") == 0) return "RGB: missing or inaccessible LED nodes";
+        if (line.find("Brightness mismatch") == 0) return "RGB: brightness readback failed";
+        if (line.find("Write failed") == 0) return "RGB: LED write failed";
+        if (line.find("Unexpected channel") == 0) return "RGB: unknown LED channel order";
+        if (line.find("Lock failed") == 0) return "RGB busy - retry";
+        return "RGB command failed - see scarab/rgb.log";
+    };
+    auto listFolders = [&]() {
+        ui.folderIndex = 0;
+        ui.folders = RomScanner::sharedFolders(ui.trail.empty() ? "" : ui.trail.back());
+    };
     auto handleAction = [&](Action act) {
         if (act == Action::None) return;
         if (pending != Power::None) {
@@ -457,6 +491,21 @@ int main(int argc, char* argv[]) {
             }
             return;
         }
+        if (ui.quickView == QuickView::Remap) {
+            // Keep this screen on factory navigation even after swapping A and B.
+            if (ui.listening) {
+                if (act == Action::Back || act == Action::Start) ui.listening = false;
+                return;
+            }
+            if (act == Action::Up) ui.bindIndex = (ui.bindIndex + 10) % 11;
+            if (act == Action::Down) ui.bindIndex = (ui.bindIndex + 1) % 11;
+            if (act == Action::Back || act == Action::Start) ui.quickView = QuickView::Main;
+            if (act == Action::Confirm) {
+                if (ui.bindIndex == 10) saveButtons("0123456789");
+                else ui.listening = true;
+            }
+            return;
+        }
         if (scan.valid() && (act == Action::Select ||
             (ui.quickView == QuickView::None && ui.screen == ScreenMode::GameList &&
              (act == Action::Y || act == Action::Confirm)) ||
@@ -466,6 +515,36 @@ int main(int argc, char* argv[]) {
             return;
         }
 
+        if (ui.quickView == QuickView::Folders) {
+            int count = int(ui.folders.size()) + 1;
+            int step = act == Action::Up ? -1 : act == Action::Down ? 1 :
+                       act == Action::L1 ? -10 : act == Action::R1 ? 10 : 0;
+            ui.folderIndex = (ui.folderIndex + step % count + count) % count;
+            if (act == Action::Back) {
+                if (ui.trail.empty()) ui.quickView = QuickView::LibraryOptions;
+                else { ui.trail.pop_back(); listFolders(); }
+            } else if (act == Action::Confirm && ui.folderIndex) {
+                ui.trail.push_back(ui.folders.at(ui.folderIndex - 1));
+                listFolders();
+            } else if (act == Action::Confirm) {
+                auto pref = scanner.state().options;
+                if (ui.trail.empty()) {
+                    if (!pref.folders.erase(ui.folderSystem)) { ui.quickView = QuickView::LibraryOptions; return; }
+                } else if (ui.trail.size() == 1) {
+                    showToast(ui,"Open a subfolder first");
+                    return;
+                } else {
+                    pref.folders[ui.folderSystem] = ui.trail.back();
+                    pref.internal = true;
+                }
+                if (!scanner.setOptions(pref)) { showToast(ui,"Cannot save folder"); return; }
+                libraryDirty = true;
+                refreshOptions();
+                ui.quickView = QuickView::LibraryOptions;
+                showToast(ui,"Saved. Close Library to scan.");
+            }
+            return;
+        }
         if (ui.quickView == QuickView::LibraryOptions) {
             const int n = static_cast<int>(ui.options.size());
             if (act == Action::Up || act == Action::Down || act == Action::L1 || act == Action::R1) {
@@ -475,6 +554,15 @@ int main(int argc, char* argv[]) {
             }
             bool close = act == Action::Back || act == Action::Start;
             auto key = ui.options[ui.optionIndex].key;
+            if (act == Action::X && ui.optionIndex >= 4 && !ui.options[ui.optionIndex].engine && key != "ports") {
+                ui.folderSystem = key;
+                const auto& saved = scanner.state().options.folders;
+                ui.chosenFolder = saved.count(key) ? saved.at(key) : "";
+                ui.trail.clear();
+                listFolders();
+                ui.quickView = QuickView::Folders;
+                return;
+            }
             if (!close && act != Action::Confirm &&
                 !(key == "font" && (act == Action::Left || act == Action::Right))) return;
             if (close || key == "rescan") {
@@ -623,7 +711,7 @@ int main(int argc, char* argv[]) {
         if (ui.quickView == QuickView::RgbLights) {
             constexpr int kRgbItems = 9;
             if (act == Action::X) {
-                submit([](auto& ctl, auto& h) {
+                submit([rgbFailure](auto& ctl, auto& h) {
                     const auto before = h.rgb;
                     h.rgb = RgbState{};
                     h.rgb.mode = RgbMode::Static;
@@ -635,7 +723,7 @@ int main(int argc, char* argv[]) {
                     auto result = ctl.applyRgb(h);
                     if (result == "Hardware command failed") {
                         h.rgb = before;
-                        return std::string("RGB unavailable - check /storage/.config/scarab/rgb.log");
+                        return rgbFailure();
                     }
                     return std::string("RGB test saved: left RED / right BLUE");
                 });
@@ -656,7 +744,7 @@ int main(int argc, char* argv[]) {
                 case Action::Right:
                 case Action::Confirm: {
                     int dir = (act == Action::Left) ? -1 : 1;
-                    submit([index = ui.rgbMenuIndex, dir](auto& ctl, auto& h) {
+                    submit([index = ui.rgbMenuIndex, dir, rgbFailure](auto& ctl, auto& h) {
                         const auto previous = h.rgb;
                         std::string message;
                         if (index == 1 || (index >= 3 && index <= 6)) {
@@ -685,7 +773,7 @@ int main(int argc, char* argv[]) {
                             case 7: h.rgb.mode = RgbMode::Off; break;
                         }
                         if (index != 1) message = ctl.applyRgb(h);
-                        if (message == "Hardware command failed") h.rgb = previous;
+                        if (message == "Hardware command failed") { h.rgb = previous; return rgbFailure(); }
                         return message;
                     });
                     break;
@@ -833,7 +921,7 @@ int main(int argc, char* argv[]) {
 
         // 7. Main Quick Menu (16 items, scrollable)
         if (ui.quickView == QuickView::Main) {
-            constexpr int kMenuItems = 17;
+            constexpr int kMenuItems = 18;
             switch (act) {
                 case Action::Up:
                     ui.quickMenuIndex = (ui.quickMenuIndex - 1 + kMenuItems) % kMenuItems;
@@ -886,45 +974,50 @@ int main(int argc, char* argv[]) {
                             ui.ctrlLive.totalButtonsTested = 0;
                             ui.quickView = QuickView::ControllerTest;
                             break;
-                        case 7: {
+                        case 7:
+                            ui.bindIndex = 0;
+                            ui.listening = false;
+                            ui.quickView = QuickView::Remap;
+                            break;
+                        case 8: {
                             int p = (static_cast<int>(hw.powerProfile) + dir + 4) % 4;
                             submit([p](auto& ctl, auto& h) { return ctl.setPowerProfile(h, static_cast<PowerProfile>(p)); });
                             break;
                         }
-                        case 8:
+                        case 9:
                             submit([](auto& ctl, auto& h) { return ctl.setRefreshRate(h, h.refreshHz == 120 ? 60 : 120); });
                             break;
-                        case 9: {
+                        case 10: {
                             int f = (static_cast<int>(hw.fanProfile) + dir + 4) % 4;
                             submit([f](auto& ctl, auto& h) { return ctl.setFanProfile(h, static_cast<FanProfile>(f)); });
                             break;
                         }
-                        case 10:
+                        case 11:
                             submit([dir](auto& ctl, auto& h) { return ctl.adjustBrightness(h, dir * 10); });
                             break;
-                        case 11:
+                        case 12:
                             submit([dir](auto& ctl, auto& h) { return ctl.adjustVolume(h, dir * 10); });
                             break;
-                        case 12:
+                        case 13:
                             toggleTheme();
                             break;
-                        case 13:
+                        case 14:
                             startScan();
 
                             break;
-                        case 14:
+                        case 15:
                             if (act == Action::Confirm) {
                                 requestPower(Power::Switch);
 
                             }
                             break;
-                        case 15:
+                        case 16:
                             if (act == Action::Confirm && !importing && !queuedImport && !scan.valid()) {
                                 showToast(ui, hwCtl.triggerSleep());
                                 ui.quickView = QuickView::None;
                             }
                             break;
-                        case 16:
+                        case 17:
                             if (act == Action::Left) requestPower(Power::Reboot);
                             else if (act == Action::Right) requestPower(Power::Off);
 
@@ -1155,6 +1248,19 @@ int main(int argc, char* argv[]) {
                     case SDL_CONTROLLER_BUTTON_GUIDE: act = Action::Start; break;
                     default: break;
                 }
+                const bool fixed = ev.cbutton.button == SDL_CONTROLLER_BUTTON_GUIDE ||
+                                   ev.cbutton.button == SDL_CONTROLLER_BUTTON_MISC1;
+                const auto pos = std::find(std::begin(bindings), std::end(bindings), act);
+                if (!fixed && pos != std::end(bindings)) {
+                    auto other = ui.buttons.find(char('0' + (pos - std::begin(bindings))));
+                    if (ui.quickView == QuickView::Remap && ui.listening) {
+                        auto map = ui.buttons;
+                        std::swap(map[ui.bindIndex], map.at(other));
+                        saveButtons(map);
+                        continue;
+                    }
+                    if (ui.quickView != QuickView::Remap) act = bindings[other];
+                }
                 handleAction(act);
             } else if (ev.type == SDL_CONTROLLERAXISMOTION) {
                 uint32_t now = SDL_GetTicks();
@@ -1194,8 +1300,10 @@ int main(int argc, char* argv[]) {
                 rebuildActiveGames();
                 std::string message = "Library: " + std::to_string(result.count) + " games";
                 if (scanner.state().options.internal)
-                    message += result.available ? " / Internal: " + std::to_string(result.internal)
-                                                : " / Internal ROM folder unavailable";
+                    message += " / " + (ui.storageStatus = result.missing ? "Saved folder unavailable" :
+                        result.available ? "Extra games: " + std::to_string(result.internal) :
+                        result.mounted ? "No matching folders. Choose a folder below." : "No extra storage visible");
+                else ui.storageStatus.clear();
                 showToast(ui, message, 4200);
             } catch (const std::exception& e) {
                 std::cerr << "Scan failed: " << e.what() << std::endl;
